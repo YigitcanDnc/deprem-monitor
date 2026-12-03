@@ -1,0 +1,307 @@
+{
+    "35.5,27.0": {
+        "median_b": 0.877,
+        "mad_std": 0.189,
+        "n_windows": 14
+    },
+    "36.0,27.0": {
+        "median_b": 0.872,
+        "mad_std": 0.221,
+        "n_windows": 76
+    },
+    "36.0,27.5": {
+        "median_b": 0.772,
+        "mad_std": 0.161,
+        "n_windows": 17
+    },
+    "36.0,28.5": {
+        "median_b": 0.88,
+        "mad_std": 0.172,
+        "n_windows": 29
+    },
+    "36.0,35.5": {
+        "median_b": 0.817,
+        "mad_std": 0.206,
+        "n_windows": 17
+    },
+    "36.0,36.0": {
+        "median_b": 0.909,
+        "mad_std": 0.225,
+        "n_windows": 36
+    },
+    "36.5,27.0": {
+        "median_b": 0.872,
+        "mad_std": 0.276,
+        "n_windows": 34
+    },
+    "36.5,27.5": {
+        "median_b": 0.895,
+        "mad_std": 0.187,
+        "n_windows": 61
+    },
+    "36.5,28.0": {
+        "median_b": 0.839,
+        "mad_std": 0.263,
+        "n_windows": 14
+    },
+    "36.5,36.0": {
+        "median_b": 1.034,
+        "mad_std": 0.175,
+        "n_windows": 26
+    },
+    "37.0,26.5": {
+        "median_b": 1.019,
+        "mad_std": 0.315,
+        "n_windows": 12
+    },
+    "37.0,27.5": {
+        "median_b": 1.047,
+        "mad_std": 0.342,
+        "n_windows": 20
+    },
+    "37.0,28.0": {
+        "median_b": 1.19,
+        "mad_std": 0.333,
+        "n_windows": 15
+    },
+    "37.0,28.5": {
+        "median_b": 0.837,
+        "mad_std": 0.222,
+        "n_windows": 13
+    },
+    "37.0,36.0": {
+        "median_b": 0.745,
+        "mad_std": 0.156,
+        "n_windows": 26
+    },
+    "37.0,36.5": {
+        "median_b": 0.804,
+        "mad_std": 0.222,
+        "n_windows": 47
+    },
+    "37.0,37.0": {
+        "median_b": 0.805,
+        "mad_std": 0.177,
+        "n_windows": 42
+    },
+    "37.0,38.5": {
+        "median_b": 1.364,
+        "mad_std": 0.343,
+        "n_windows": 13
+    },
+    "37.5,26.0": {
+        "median_b": 0.82,
+        "mad_std": 0.214,
+        "n_windows": 13
+    },
+    "37.5,26.5": {
+        "median_b": 0.879,
+        "mad_std": 0.229,
+        "n_windows": 64
+    },
+    "37.5,27.0": {
+        "median_b": 0.86,
+        "mad_std": 0.296,
+        "n_windows": 28
+    },
+    "37.5,29.0": {
+        "median_b": 1.02,
+        "mad_std": 0.187,
+        "n_windows": 12
+    },
+    "37.5,35.5": {
+        "median_b": 0.813,
+        "mad_std": 0.199,
+        "n_windows": 16
+    },
+    "37.5,36.0": {
+        "median_b": 0.892,
+        "mad_std": 0.223,
+        "n_windows": 129
+    },
+    "37.5,36.5": {
+        "median_b": 0.864,
+        "mad_std": 0.186,
+        "n_windows": 46
+    },
+    "37.5,37.0": {
+        "median_b": 0.914,
+        "mad_std": 0.308,
+        "n_windows": 27
+    },
+    "37.5,37.5": {
+        "median_b": 0.887,
+        "mad_std": 0.259,
+        "n_windows": 24
+    },
+    "38.0,26.5": {
+        "median_b": 0.886,
+        "mad_std": 0.184,
+        "n_windows": 15
+    },
+    "38.0,36.0": {
+        "median_b": 0.79,
+        "mad_std": 0.155,
+        "n_windows": 18
+    },
+    "38.0,36.5": {
+        "median_b": 0.844,
+        "mad_std": 0.229,
+        "n_windows": 54
+    },
+    "38.0,37.0": {
+        "median_b": 0.957,
+        "mad_std": 0.235,
+        "n_windows": 73
+    },
+    "38.0,37.5": {
+        "median_b": 0.953,
+        "mad_std": 0.239,
+        "n_windows": 69
+    },
+    "38.0,38.0": {
+        "median_b": 0.855,
+        "mad_std": 0.209,
+        "n_windows": 43
+    },
+    "38.0,38.5": {
+        "median_b": 0.81,
+        "mad_std": 0.182,
+        "n_windows": 71
+    },
+    "38.0,39.0": {
+        "median_b": 0.76,
+        "mad_std": 0.153,
+        "n_windows": 48
+    },
+    "38.0,42.5": {
+        "median_b": 0.844,
+        "mad_std": 0.187,
+        "n_windows": 20
+    },
+    "38.5,25.5": {
+        "median_b": 0.935,
+        "mad_std": 0.177,
+        "n_windows": 20
+    },
+    "38.5,26.0": {
+        "median_b": 0.913,
+        "mad_std": 0.24,
+        "n_windows": 96
+    },
+    "38.5,26.5": {
+        "median_b": 0.79,
+        "mad_std": 0.186,
+        "n_windows": 19
+    },
+    "38.5,27.5": {
+        "median_b": 0.965,
+        "mad_std": 0.335,
+        "n_windows": 55
+    },
+    "38.5,37.0": {
+        "median_b": 0.965,
+        "mad_std": 0.151,
+        "n_windows": 13
+    },
+    "38.5,38.0": {
+        "median_b": 0.869,
+        "mad_std": 0.297,
+        "n_windows": 21
+    },
+    "38.5,39.5": {
+        "median_b": 0.841,
+        "mad_std": 0.219,
+        "n_windows": 15
+    },
+    "38.5,43.0": {
+        "median_b": 0.835,
+        "mad_std": 0.192,
+        "n_windows": 74
+    },
+    "38.5,43.5": {
+        "median_b": 0.684,
+        "mad_std": 0.139,
+        "n_windows": 51
+    },
+    "39.0,25.5": {
+        "median_b": 0.932,
+        "mad_std": 0.238,
+        "n_windows": 22
+    },
+    "39.0,26.0": {
+        "median_b": 0.936,
+        "mad_std": 0.237,
+        "n_windows": 38
+    },
+    "39.0,27.5": {
+        "median_b": 0.777,
+        "mad_std": 0.172,
+        "n_windows": 40
+    },
+    "39.0,28.0": {
+        "median_b": 0.772,
+        "mad_std": 0.242,
+        "n_windows": 85
+    },
+    "39.0,28.5": {
+        "median_b": 0.884,
+        "mad_std": 0.364,
+        "n_windows": 12
+    },
+    "39.0,29.0": {
+        "median_b": 0.899,
+        "mad_std": 0.24,
+        "n_windows": 38
+    },
+    "39.0,40.0": {
+        "median_b": 0.726,
+        "mad_std": 0.146,
+        "n_windows": 27
+    },
+    "39.0,40.5": {
+        "median_b": 0.757,
+        "mad_std": 0.194,
+        "n_windows": 15
+    },
+    "39.5,25.5": {
+        "median_b": 0.62,
+        "mad_std": 0.259,
+        "n_windows": 15
+    },
+    "39.5,26.0": {
+        "median_b": 0.869,
+        "mad_std": 0.243,
+        "n_windows": 45
+    },
+    "40.0,25.5": {
+        "median_b": 0.66,
+        "mad_std": 0.155,
+        "n_windows": 13
+    },
+    "40.0,26.0": {
+        "median_b": 0.844,
+        "mad_std": 0.299,
+        "n_windows": 21
+    },
+    "40.0,31.5": {
+        "median_b": 1.961,
+        "mad_std": 0.312,
+        "n_windows": 13
+    },
+    "40.5,27.0": {
+        "median_b": 0.886,
+        "mad_std": 0.189,
+        "n_windows": 13
+    },
+    "40.5,27.5": {
+        "median_b": 0.884,
+        "mad_std": 0.162,
+        "n_windows": 12
+    },
+    "40.5,28.0": {
+        "median_b": 0.703,
+        "mad_std": 0.199,
+        "n_windows": 23
+    }
+}

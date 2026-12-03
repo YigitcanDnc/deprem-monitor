@@ -1,0 +1,19 @@
+[Unit]
+Description=Sismik Radar API and Telegram Alert Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=yigitcan_dincoglu
+Group=yigitcan_dincoglu
+WorkingDirectory=/home/yigitcan_dincoglu/deprem-monitor
+EnvironmentFile=/home/yigitcan_dincoglu/deprem-monitor/.env
+ExecStart=/home/yigitcan_dincoglu/deprem-monitor/venv/bin/uvicorn api:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/yigitcan_dincoglu/deprem-monitor/sismik-radar.log
+StandardError=append:/home/yigitcan_dincoglu/deprem-monitor/sismik-radar.log
+
+[Install]
+WantedBy=multi-user.target

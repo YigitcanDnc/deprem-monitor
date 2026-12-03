@@ -7,94 +7,34 @@ __pycache__/
 env/
 venv/
 ENV/
+.venv/
 .venv
 
-# Database
-*.db
-*.sqlite3
-earthquakes.db
-
-# Environment variables
+# Environment variables & secrets
 .env
-*.env
+.env.*
+!.env.example
 
-# Logs
+# Runtime state & logs
+data/
 *.log
 logs/
+nohup.out
+api_log.txt
 
-# IDE
+# Large catalogs & local databases
+*.csv
+*.db
+*.sqlite
+*.sqlite3
+frontend/turkey_fault_lines.json
+
+# IDE & OS
 .vscode/
 .idea/
 *.swp
 *.swo
-
-# OS
 .DS_Store
 Thumbs.db
-
-# Data files
-data/*.txt
-data/*.csv
-
-# Temporary files
 temp/
 tmp/
-```
-
-**Kaydet!**
-
----
-
-### 1.2 - `requirements.txt` Oluştur
-
-Tüm Python bağımlılıklarını listele:
-```
-fastapi==0.104.1
-uvicorn[standard]==0.24.0
-sqlalchemy==2.0.23
-psycopg2-binary==2.9.9
-geoalchemy2==0.14.2
-requests==2.31.0
-beautifulsoup4==4.12.2
-pandas==2.1.3
-numpy==1.26.2
-python-dotenv==1.0.0
-```
-
-**Kaydet!**
-
----
-
-### 1.3 - `Procfile` Oluştur (Railway için)
-```
-web: uvicorn api:app --host 0.0.0.0 --port $PORT
-worker: python scheduler.py
-```
-
-**Kaydet!**
-
----
-
-### 1.4 - `runtime.txt` Oluştur
-```
-python-3.12.1
-```
-
-**Kaydet!**
-
----
-
-### 1.5 - `.env.example` Oluştur (Örnek environment variables)
-```
-# Database
-DATABASE_URL=postgresql://user:password@host:port/dbname
-
-# Email Alerts
-SMTP_SERVER=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USERNAME=your_email@gmail.com
-SMTP_PASSWORD=your_app_password
-ALERT_EMAIL=your_email@gmail.com
-
-# Google Maps
-GOOGLE_MAPS_API_KEY=your_api_key_here
