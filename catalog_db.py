@@ -7,6 +7,7 @@ Sismik Radar - Faz 0 Tek Yetkili AFAD SQLite Katalog Katmanı
 """
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import json
 import os
 import re
 import sqlite3
@@ -125,6 +126,15 @@ def init_db(db_path: Optional[str] = None) -> str:
                     last_alert_utc TEXT NOT NULL,
                     last_alert_level TEXT,
                     last_event_count INTEGER
+                );
+
+                CREATE TABLE IF NOT EXISTS node_persistence (
+                    node_key TEXT PRIMARY KEY,
+                    alert_level TEXT NOT NULL,
+                    first_triggered_utc TEXT NOT NULL,
+                    last_seen_utc TEXT NOT NULL,
+                    trigger_event_ids TEXT NOT NULL,
+                    new_events_count INTEGER NOT NULL DEFAULT 0
                 );
                 """
             )
@@ -578,3 +588,71 @@ def record_alert_sent(
             """,
             (grid_key, ts, alert_level, int(event_count)),
         )
+
+
+def update_node_persistence(
+    conn: sqlite3.Connection,
+    node_key: str,
+    alert_level: str,
+    recent_event_ids: list[str],
+    min_new_events: int = 25,
+    min_hours: float = 48.0,
+    now_utc: Optional[datetime] = None,
+) -> tuple[bool, int, float]:
+    """
+    Faz 1 kalıcılık filtresi: aynı düğümdeki alarmın tek pencere tekrarından ayırt edilmesi
+    için ilk tetiklemeden sonra en az min_new_events yeni olay veya min_hours saat kalıcılık arar.
+    """
+    if alert_level not in ("orange", "red"):
+        with conn:
+            conn.execute("DELETE FROM node_persistence WHERE node_key = ?", (node_key,))
+        return False, 0, 0.0
+
+    now_dt = now_utc or datetime.now(UTC_TZ).replace(tzinfo=None)
+    now_str = now_dt.strftime("%Y-%m-%dT%H:%M:%S")
+    row = conn.execute(
+        "SELECT alert_level, first_triggered_utc, trigger_event_ids FROM node_persistence WHERE node_key = ?",
+        (node_key,),
+    ).fetchone()
+
+    if row is None:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO node_persistence (
+                    node_key, alert_level, first_triggered_utc, last_seen_utc, trigger_event_ids, new_events_count
+                ) VALUES (?, ?, ?, ?, ?, 0);
+                """,
+                (node_key, alert_level, now_str, now_str, json.dumps(list(recent_event_ids))),
+            )
+        return False, 0, 0.0
+
+    first_dt = _parse_utc_datetime(row["first_triggered_utc"]) or now_dt
+    try:
+        seen_ids = set(json.loads(row["trigger_event_ids"] or "[]"))
+    except Exception:
+        seen_ids = set()
+
+    new_events = len(set(recent_event_ids) - seen_ids)
+    hours_elapsed = max(0.0, (now_dt - first_dt).total_seconds() / 3600.0)
+    is_confirmed = (new_events >= min_new_events) or (hours_elapsed >= min_hours)
+
+    with conn:
+        conn.execute(
+            """
+            UPDATE node_persistence
+            SET alert_level = ?, last_seen_utc = ?, new_events_count = ?
+            WHERE node_key = ?;
+            """,
+            (alert_level, now_str, int(new_events), node_key),
+        )
+    return bool(is_confirmed), int(new_events), round(hours_elapsed, 1)
+
+
+def prune_stale_node_persistence(conn: sqlite3.Connection, active_alert_keys: set[str]) -> None:
+    """Artık turuncu/kırmızı olmayan düğümlerin kalıcılık kaydını temizler."""
+    rows = conn.execute("SELECT node_key FROM node_persistence").fetchall()
+    stale = [(r["node_key"],) for r in rows if r["node_key"] not in active_alert_keys]
+    if stale:
+        with conn:
+            conn.executemany("DELETE FROM node_persistence WHERE node_key = ?", stale)

@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-Sismik Radar API - Faz 0 (Tek Yetkili AFAD SQLite Katalog Mimarisi)
+Sismik Radar API - Faz 1 (Sabit 0.25° ZMAP Düğüm & Tek Yetkili AFAD SQLite Mimarisi)
 - Tek yetkili katalog: AFAD (arşiv + AFAD apiv2 son 72 saat olay ID bazlı revizyon/upsert)
-- Türkiye sismotektonik poligon maskesi + derinlik (<= 40 km) + yapay patlatma filtresi
+- Türkiye poligon maskesi + sığ kabuk (<= 40 km) + yapay patlatma filtresi
 - 400 günlük geçmiş üzerinde vektörize Gardner-Knopoff (1974) asimetrik artçı temizleme
-- Zemin referansı olmayan gridlerde 0.90 varsayılanı kaldırıldı (yetersiz veri -> değerlendirme yok)
-- Kalıcı SQLite deposu (data/sismik_radar.db) + Telegram (Gemini 4 Hydrogen sismotektonik yorum)
+- Sabit 0.25° düğümler, düğüm başına Wiemer & Wyss GFT (%95)+0.1 sabit Mc, sabit N_live=100 olay
+- Aki-Utsu b-değeri + van der Elst (2021) b-positive STAI çapraz kontrolü + Gamma sonsal & Z-skoru
+- Yeni olay bazlı kalıcılık filtresi (min 25 yeni olay veya >= 48 saat) + Gemini 4 Hydrogen yorumu
 """
 from contextlib import asynccontextmanager
-from collections import Counter
 from datetime import datetime, timedelta, timezone
 import html
 from io import StringIO
@@ -31,8 +31,11 @@ from sklearn.cluster import DBSCAN
 import uvicorn
 
 import catalog_db
+import seismic_engine
 
 load_dotenv()
+
+decluster_dataframe = seismic_engine.decluster_dataframe
 
 TR_TZ = timezone(timedelta(hours=3))
 UTC_TZ = timezone.utc
@@ -51,7 +54,8 @@ ALERT_COOLDOWN_SECONDS = 43200
 CACHE_TTL_SECONDS = 60
 ANOMALY_CACHE_TTL_SECONDS = 300
 DECLUSTER_LOOKBACK_DAYS = 400
-LIVE_EVAL_WINDOW_DAYS = 30
+PERSISTENCE_MIN_NEW_EVENTS = 25
+PERSISTENCE_MIN_HOURS = 48.0
 
 
 def get_tr_now() -> datetime:
@@ -73,9 +77,14 @@ _ai_cache: dict[tuple, str] = {}
 _last_fetch_monotonic: float = 0.0
 _last_usgs_diag_monotonic: float = 0.0
 _catalog_version: int = 0
-_anomalies_cache: dict = {"version": -1, "monotonic": 0.0, "payload": {"count": 0, "anomalies": []}}
+_anomalies_cache: dict = {
+    "version": -1,
+    "monotonic": 0.0,
+    "payload": {"count": 0, "evaluated_nodes": 0, "anomalies": []},
+}
 
 last_update: datetime = get_tr_now()
+baseline_nodes_025: dict[str, dict] = {}
 baseline_b_values: dict[str, float] = {}
 alerted_grids: dict[str, datetime] = {}
 source_status: dict = {
@@ -88,14 +97,21 @@ source_status: dict = {
 
 
 def load_baseline_memory() -> None:
-    global baseline_b_values
+    global baseline_nodes_025, baseline_b_values
+    if os.path.exists("baseline_nodes_025.json"):
+        try:
+            with open("baseline_nodes_025.json", "r", encoding="utf-8") as f:
+                baseline_nodes_025 = json.load(f)
+            print(f"Faz 1 ZMAP Düğüm Hafızası Yüklendi! Toplam {len(baseline_nodes_025)} adet 0.25° düğüm aktif.")
+        except Exception as e:
+            print(f"0.25° düğüm hafızası yüklenirken hata: {e}")
+
     if os.path.exists("baseline_b_values.json"):
         try:
             with open("baseline_b_values.json", "r", encoding="utf-8") as f:
                 baseline_b_values = json.load(f)
-            print(f"Zemin Hafızası Yüklendi! Toplam {len(baseline_b_values)} bölge aktif.")
         except Exception as e:
-            print(f"Hafıza yüklenirken hata oluştu: {e}")
+            print(f"Eski 0.5° hafıza yüklenirken hata: {e}")
 
 
 def send_telegram_alert(message: str) -> bool:
@@ -113,7 +129,7 @@ def send_telegram_alert(message: str) -> bool:
 
 
 def generate_seismic_ai_commentary(anom: dict) -> str | None:
-    """Gemini 4 Hydrogen (Interactions API) ile sismotektonik küme yorumu üretir."""
+    """Gemini 4 Hydrogen (Interactions API) ile sismotektonik yorum üretir."""
     api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
     if not api_key:
         return None
@@ -122,8 +138,9 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
     cache_key = (
         str(anom.get("grid_key", "")),
         str(anom.get("description", "")),
-        int(anom.get("earthquake_count", 0) or 0),
+        str(anom.get("z_score", "")),
         str(anom.get("alert_level", "")),
+        bool(anom.get("persistence_confirmed", False)),
     )
     with _ai_cache_lock:
         if cache_key in _ai_cache:
@@ -131,11 +148,11 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
 
     system_instruction = (
         "Sen Türkiye sismotektoniği ve istatistiksel deprem fiziği (Gutenberg-Richter b-değeri, "
-        "Gardner-Knopoff artçı temizleme, DBSCAN kümeleme) konusunda uzman bir sismoloji ve inşaat mühendisliği "
-        "asistanısın. Yanıtın kesinlikle Türkçe, net, bilimsel ve iki bölümden oluşsun:\n"
+        "Gardner-Knopoff artçı temizleme, ZMAP sabit-N düğüm analizi, b-positive STAI kontrolü) konusunda uzman bir "
+        "sismoloji ve inşaat mühendisliği asistanısın. Yanıtın kesinlikle Türkçe, net, bilimsel ve iki bölümden oluşsun:\n"
         "1) İlk paragrafta 2-3 cümleyle verilen koordinat ve bölgeye göre muhtemel aktif fay kuşağını "
-        "(KAFZ, DAFZ, Ege Graben Sistemi, Helenik/Kıbrıs Yayı vb.), güncel b-değerinin zemin ortalamasına "
-        "göre sapmasını, artçı temizliği sonrası kalan olay sayısını ve maksimum büyüklüğü yorumla.\n"
+        "(KAFZ, DAFZ, Ege Graben Sistemi, Helenik/Kıbrıs Yayı vb.), güncel b-değerinin zemin ortalamasına ve "
+        "Z-skoruna/Gamma olasılığına göre anlamlılığını, b-positive STAI teyidini ve maksimum büyüklüğü yorumla.\n"
         "2) Son satırda mutlaka yeni satırla 'Özet Değerlendirme:' başlığını kullan ve mevcut stres/risk "
         "izleme düzeyine göre şu üç etiketten tam olarak birini seç: 'Düşük / Rutin Takip', "
         "'Orta Düzey Gerilim — Yakın İzleme' veya 'Yüksek Stres Birikimi — Kritik Takip'. Seçilen etiketin "
@@ -145,12 +162,14 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
     )
     prompt = (
         f"Bölge: {anom.get('location', 'Bilinmiyor')}\n"
-        f"Grid: {anom.get('grid_key', '-')} | Merkez: {anom.get('latitude', '-')}, {anom.get('longitude', '-')} "
+        f"ZMAP Düğümü: {anom.get('grid_key', '-')} | Merkez: {anom.get('latitude', '-')}, {anom.get('longitude', '-')} "
         f"(Yarıçap: {anom.get('radius_km', '-')} km)\n"
-        f"Alarm Seviyesi: {anom.get('alert_level', '-')}\n"
-        f"Güncel b-Değeri: {anom.get('description', '-')} | Zemin b-Değeri: {anom.get('baseline', '-')}\n"
-        f"Artçılar Hariç Sarsıntı Sayısı: {anom.get('earthquake_count', 0)} | "
-        f"Maksimum Büyüklük: M{anom.get('max_magnitude', 0)}\n"
+        f"Alarm Seviyesi: {anom.get('alert_level', '-')} | Kalıcılık Onaylı: {anom.get('persistence_confirmed', False)}\n"
+        f"Güncel b-Değeri: {anom.get('description', '-')} | Zemin b-Değeri: {anom.get('baseline', '-')} | "
+        f"Sabit Mc: {anom.get('mc_fixed', '-')}\n"
+        f"Z-Skoru: {anom.get('z_score', '-')} | Gamma P(b < 0.8*baz): {anom.get('p_drop', '-')} | "
+        f"b-positive: {anom.get('b_positive', '-')} | STAI Şüphesi: {anom.get('stai_suspect', False)}\n"
+        f"Örneklem (N_live): {anom.get('earthquake_count', 0)} | Maksimum Büyüklük: M{anom.get('max_magnitude', 0)}\n"
         f"Sistem Notu: {anom.get('user_note', '')}"
     )
 
@@ -172,95 +191,6 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
     except Exception as e:
         print(f"Gemini AI Yorum Hatası: {e}")
         return None
-
-
-def calculate_mc_and_b(magnitudes):
-    if len(magnitudes) < 30:
-        return None, None, None
-
-    mags_rounded = np.round(magnitudes, 1)
-    counts = Counter(mags_rounded)
-    if not counts:
-        return None, None, None
-
-    maxc = max(counts.keys(), key=lambda k: counts[k])
-    mc = float(maxc) + 0.2
-
-    valid_mags = [float(m) for m in magnitudes if m >= mc]
-    n_valid = len(valid_mags)
-
-    if n_valid < 30:
-        return None, mc, None
-
-    mean_mag = float(np.mean(valid_mags))
-    denom = mean_mag - (mc - 0.05)
-    if denom <= 0:
-        return None, mc, None
-
-    b_val = float(np.log10(np.e)) / denom
-    sigma_b = b_val / float(np.sqrt(n_valid))
-    return b_val, mc, sigma_b
-
-
-def decluster_dataframe(
-    df: pd.DataFrame,
-    mag_col: str = "magnitude",
-    lat_col: str = "latitude",
-    lon_col: str = "longitude",
-    time_col: str = "ParsedDate",
-) -> pd.DataFrame:
-    """
-    Artçı depremleri Gardner-Knopoff (1974) algoritmasıyla ASİMETRİK (Forward-Only) temizler.
-    NumPy arama (searchsorted) ile 400 günlük katalogda dahi milisaniyeler içinde çalışır.
-    """
-    if df.empty:
-        return df
-
-    df = df.sort_values(by=time_col, ascending=True).reset_index(drop=True)
-    n = len(df)
-    if n <= 1:
-        return df
-
-    parsed_dt = pd.to_datetime(df[time_col])
-    if getattr(parsed_dt.dt, "tz", None) is not None:
-        parsed_dt = parsed_dt.dt.tz_convert(UTC_TZ).dt.tz_localize(None)
-    ts_sec = (parsed_dt - pd.Timestamp("1970-01-01")).dt.total_seconds().to_numpy(dtype=np.float64)
-
-    mags = df[mag_col].to_numpy(dtype=np.float64)
-    lats_rad = np.radians(df[lat_col].to_numpy(dtype=np.float64))
-    lons_rad = np.radians(df[lon_col].to_numpy(dtype=np.float64))
-
-    is_main = np.ones(n, dtype=bool)
-    r_windows = 10.0 ** (0.1254 * mags + 0.2268)
-    t_days_arr = np.where(mags < 6.5, 10.0 ** (0.5555 * mags - 1.1), 10.0 ** (0.032 * mags + 2.3))
-    t_sec_arr = t_days_arr * 86400.0
-
-    for i in range(n):
-        if not is_main[i]:
-            continue
-
-        t0 = ts_sec[i]
-        j_start = int(np.searchsorted(ts_sec, t0, side="right"))
-        j_end = int(np.searchsorted(ts_sec, t0 + t_sec_arr[i], side="right"))
-        if j_end <= j_start:
-            continue
-
-        main_mag = mags[i]
-        cand_mask = is_main[j_start:j_end] & (mags[j_start:j_end] < main_mag)
-        if not np.any(cand_mask):
-            continue
-
-        cand_idx = np.flatnonzero(cand_mask) + j_start
-        dlat = lats_rad[cand_idx] - lats_rad[i]
-        dlon = lons_rad[cand_idx] - lons_rad[i]
-        a = np.sin(dlat * 0.5) ** 2 + np.cos(lats_rad[i]) * np.cos(lats_rad[cand_idx]) * (np.sin(dlon * 0.5) ** 2)
-        distances = 6371.0 * 2.0 * np.arcsin(np.minimum(1.0, np.sqrt(a)))
-
-        aftershocks = cand_idx[distances <= r_windows[i]]
-        if len(aftershocks) > 0:
-            is_main[aftershocks] = False
-
-    return df.iloc[np.flatnonzero(is_main)].copy()
 
 
 def _fetch_usgs_diagnostic_count() -> int:
@@ -324,7 +254,7 @@ def fetch_live_data(force: bool = False) -> None:
 
 
 async def background_radar_scan() -> None:
-    print("Telegram nöbetçisi (AFAD Tek Katalog) başlatıldı. 5 dakikada bir tarama yapacak.")
+    print("Telegram nöbetçisi (Faz 1 Sabit ZMAP + Kalıcılık) başlatıldı. 5 dakikada bir tarama yapacak.")
     await asyncio.sleep(2)
     first_pass = True
 
@@ -339,21 +269,27 @@ async def background_radar_scan() -> None:
             now_utc = get_utc_naive_now()
 
             for anom in anom_data.get("anomalies", []):
-                if anom["alert_level"] in ("red", "orange"):
+                if anom["alert_level"] in ("red", "orange") and anom.get("persistence_confirmed", False):
                     grid_key = anom["grid_key"]
                     last_alert = alerted_grids.get(grid_key)
 
                     if not last_alert or (now_utc - last_alert).total_seconds() > ALERT_COOLDOWN_SECONDS:
                         header = (
-                            "🔴 YÜKSEK b-DEĞERİ ANOMALİSİ (Deneysel)"
+                            "🔴 YÜKSEK b-DEĞERİ ANOMALİSİ (Deneysel ZMAP)"
                             if anom["alert_level"] == "red"
-                            else "⚠️ ORTA b-DEĞERİ ANOMALİSİ (Deneysel)"
+                            else "⚠️ ORTA b-DEĞERİ ANOMALİSİ (Deneysel ZMAP)"
                         )
-                        msg = f"{header}\n\n📍 <b>Bölge:</b> {anom['location']}\n"
-                        msg += f"📊 <b>b-Değeri:</b> {anom['description']} (Zemin: {anom['baseline']})\n"
-                        msg += "📡 <b>Kaynak:</b> AFAD Tek Katalog (Poligon + &lt;=40 km)\n"
-                        msg += f"📈 <b>Sarsıntı (Artçılar Hariç):</b> {anom['earthquake_count']}\n"
-                        msg += f"🔥 <b>Max Büyüklük:</b> M{anom['max_magnitude']}\n\n"
+                        b_pos_str = f"{anom['b_positive']:.2f}" if anom.get("b_positive") is not None else "N/A"
+                        stai_tag = "⚠️ STAI şüphesi" if anom.get("stai_suspect") else "✅ Teyitli"
+                        msg = f"{header}\n\n📍 <b>Bölge:</b> {anom['location']} (Düğüm {grid_key})\n"
+                        msg += f"📊 <b>Canlı b-Değeri:</b> {anom['description']} (Zemin: {anom['baseline']}, Mc: {anom.get('mc_fixed', '-')})\n"
+                        msg += f"📉 <b>Z-Skoru / Gamma P:</b> {anom.get('z_score', 0):.2f} / %{anom.get('p_drop', 0)*100:.1f}\n"
+                        msg += f"🧬 <b>b-positive:</b> {b_pos_str} ({stai_tag})\n"
+                        msg += (
+                            f"⏱️ <b>Kalıcılık:</b> +{anom.get('new_events_since_trigger', 0)} yeni olay / "
+                            f"{anom.get('hours_persisted', 0):.1f} saat\n"
+                        )
+                        msg += f"🔥 <b>Max Büyüklük (N={anom['earthquake_count']}):</b> M{anom['max_magnitude']}\n\n"
                         msg += f"📝 <b>Not:</b> {anom['user_note']}"
 
                         ai_text = await asyncio.to_thread(generate_seismic_ai_commentary, anom)
@@ -439,11 +375,16 @@ def health_check():
     return {
         "status": "healthy",
         "service": "sismik-radar",
+        "engine_version": "faz1-zmap-025",
         "catalog_source": "AFAD",
         "uptime_seconds": round(time.monotonic() - START_TIME_MONOTONIC, 1),
         "cached_earthquakes": db_stats["total_events"],
         "db_stats": db_stats,
-        "baseline_grids": len(baseline_b_values),
+        "active_nodes_025": len(baseline_nodes_025),
+        "baseline_grids": len(baseline_nodes_025) or len(baseline_b_values),
+        "n_live": seismic_engine.DEFAULT_N_LIVE,
+        "radius_km": seismic_engine.DEFAULT_RADIUS_KM,
+        "evaluated_nodes_live": _anomalies_cache["payload"].get("evaluated_nodes", 0),
         "polygon_filter": True,
         "max_depth_km": catalog_db.MAX_SHALLOW_DEPTH_KM,
         "fallback_baseline_removed": True,
@@ -489,6 +430,9 @@ def get_earthquakes(hours: int = 48):
 
 
 def _compute_live_anomalies() -> dict:
+    if not baseline_nodes_025:
+        return {"count": 0, "evaluated_nodes": 0, "anomalies": []}
+
     with catalog_db.open_connection() as conn:
         df = catalog_db.get_analysis_dataframe(
             conn,
@@ -497,86 +441,48 @@ def _compute_live_anomalies() -> dict:
             shallow_only=True,
         )
 
-    if df.empty or len(df) < 30:
-        return {"count": 0, "anomalies": []}
+    now_utc = get_utc_naive_now()
+    result = seismic_engine.evaluate_live_nodes(
+        df,
+        baseline_nodes_025,
+        radius_km=seismic_engine.DEFAULT_RADIUS_KM,
+        n_live=seismic_engine.DEFAULT_N_LIVE,
+        max_window_days=seismic_engine.DEFAULT_MAX_WINDOW_DAYS,
+        now_utc=now_utc,
+    )
 
-    df["ParsedDate"] = pd.to_datetime(df["event_time_utc"])
-    df = decluster_dataframe(df, "magnitude", "latitude", "longitude", "ParsedDate")
+    anomalies = result.get("anomalies", [])
+    active_alert_keys: set[str] = set()
+    with catalog_db.open_connection() as conn:
+        for anom in anomalies:
+            event_ids = anom.pop("recent_event_ids", [])
+            lvl = anom["alert_level"]
+            gk = anom["grid_key"]
+            if lvl in ("orange", "red"):
+                active_alert_keys.add(gk)
+                confirmed, new_cnt, hrs = catalog_db.update_node_persistence(
+                    conn,
+                    gk,
+                    lvl,
+                    event_ids,
+                    min_new_events=PERSISTENCE_MIN_NEW_EVENTS,
+                    min_hours=PERSISTENCE_MIN_HOURS,
+                    now_utc=now_utc,
+                )
+                anom["persistence_confirmed"] = confirmed
+                anom["new_events_since_trigger"] = new_cnt
+                anom["hours_persisted"] = hrs
+            else:
+                anom["persistence_confirmed"] = False
+                anom["new_events_since_trigger"] = 0
+                anom["hours_persisted"] = 0.0
+        catalog_db.prune_stale_node_persistence(conn, active_alert_keys)
 
-    eval_cutoff = get_utc_naive_now() - timedelta(days=LIVE_EVAL_WINDOW_DAYS)
-    eval_df = df[df["ParsedDate"] >= eval_cutoff].copy()
-    if len(eval_df) < 30:
-        return {"count": 0, "anomalies": []}
-
-    coords = np.radians(eval_df[["latitude", "longitude"]].values)
-    eps_rad = 35.0 / 6371.0
-    db_scan = DBSCAN(eps=eps_rad, min_samples=8, algorithm="ball_tree", metric="haversine").fit(coords)
-    eval_df["cluster"] = db_scan.labels_
-    clusters = eval_df[eval_df["cluster"] != -1]
-
-    anomalies = []
-    for _, group in clusters.groupby("cluster"):
-        mags = group["magnitude"].values
-        b_val, mc, sigma_b = calculate_mc_and_b(mags)
-        if b_val is None or sigma_b is None:
-            continue
-
-        center_lat = float(group["latitude"].mean())
-        center_lon = float(group["longitude"].mean())
-        grid_lat = float(np.floor(center_lat / 0.5) * 0.5)
-        grid_lon = float(np.floor(center_lon / 0.5) * 0.5)
-        grid_key = f"{grid_lat},{grid_lon}"
-
-        # Faz 0 kuralı: 0.90 varsayılanı yok — zemin ölçümü olmayan grid değerlendirme dışı kalır.
-        if grid_key not in baseline_b_values:
-            continue
-        baseline = float(baseline_b_values[grid_key])
-
-        max_mag = float(np.max(mags))
-        eq_count = int(len(group))
-
-        lat_diff = (float(group["latitude"].max()) - float(group["latitude"].min())) * 111.0
-        lon_diff = (float(group["longitude"].max()) - float(group["longitude"].min())) * 85.0
-        radius_km = min(max(max(lat_diff, lon_diff) / 2.0 + 10.0, 20.0), 80.0)
-
-        conservative_b = b_val + sigma_b
-        deviation = (baseline - conservative_b) / baseline
-
-        if deviation > 0.2:
-            alert_level = "red"
-            user_note = (
-                f"YÜKSEK b-DEĞERİ DÜŞÜŞÜ (Deneysel, Grid: {grid_key}): İstatistiksel b-değeri "
-                f"zemin ortalamasının %{deviation * 100:.1f} altında. (Güncel b: {b_val:.2f}, Zemin b: {baseline:.2f})"
-            )
-        elif deviation > 0.1:
-            alert_level = "orange"
-            user_note = (
-                f"ORTA DÜZEY b-DEĞERİ DÜŞÜŞÜ (Deneysel, Grid: {grid_key}): İstatistiksel b-değeri "
-                f"zemin ortalamasının %{deviation * 100:.1f} altında. (Güncel b: {b_val:.2f}, Zemin b: {baseline:.2f})"
-            )
-        else:
-            alert_level = "yellow"
-            user_note = (
-                f"OLAĞAN SEYİR (Grid: {grid_key}): Enerji çıkışı bölgesel zemin aralığında seyrediyor. "
-                f"(Güncel b: {b_val:.2f}, Zemin b: {baseline:.2f})"
-            )
-
-        anomalies.append({
-            "latitude": center_lat,
-            "longitude": center_lon,
-            "radius_km": radius_km,
-            "alert_level": alert_level,
-            "description": f"{b_val:.2f} ±{sigma_b:.2f}",
-            "earthquake_count": eq_count,
-            "max_magnitude": max_mag,
-            "user_note": user_note,
-            "location": str(group.iloc[0]["location"]) if "location" in group.columns else "Canlı Küme",
-            "grid_key": grid_key,
-            "baseline_confidence": "measured",
-            "baseline": baseline,
-        })
-
-    return {"count": len(anomalies), "anomalies": anomalies}
+    return {
+        "count": len(anomalies),
+        "evaluated_nodes": result.get("evaluated_nodes", 0),
+        "anomalies": anomalies,
+    }
 
 
 @app.get("/api/anomalies")
@@ -624,6 +530,7 @@ def get_stats():
 
 @app.post("/api/analyze-history")
 async def analyze_history(file: UploadFile = File(...)):
+    """Sismik Laboratuvar CSV yükleme ucu (0.25° düğüm veya 0.5° zemin referansıyla tarihsel küme taraması)."""
     try:
         contents = await file.read()
         try:
@@ -650,7 +557,6 @@ async def analyze_history(file: UploadFile = File(...)):
         df[mag_col] = pd.to_numeric(df[mag_col], errors="coerce")
         df = df.dropna(subset=[lat_col, lon_col, mag_col, "ParsedDate"]).copy()
 
-        # Poligon + derinlik (<= 40 km) filtresi
         poly_mask = [catalog_db.point_in_turkey_polygon(float(la), float(lo)) for la, lo in zip(df[lat_col], df[lon_col])]
         df = df[poly_mask].copy()
         if depth_col:
@@ -687,8 +593,11 @@ async def analyze_history(file: UploadFile = File(...)):
 
             for _, group in clusters.groupby("cluster"):
                 mags = group[mag_col].values
-                b_val, mc, sigma_b = calculate_mc_and_b(mags)
-                if b_val is None or sigma_b is None:
+                mc = seismic_engine.estimate_mc_gft95(mags, min_events=30)
+                if mc is None:
+                    continue
+                b_val, sigma_b, n_v, _ = seismic_engine.calculate_b_aki_utsu(mags, mc)
+                if b_val is None or sigma_b is None or n_v < 30:
                     continue
 
                 center_lat = float(group[lat_col].mean())
