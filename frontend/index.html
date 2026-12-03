@@ -350,7 +350,7 @@
             anomalyCircles = [];
             if (!anomalies || anomalies.length === 0) return;
             
-            anomalies.forEach(anomaly => {
+            anomalies.forEach((anomaly, idx) => {
                 const center = { lat: anomaly.latitude, lng: anomaly.longitude };
                 let ringColor = '#dc2626'; let strokeOp = 0.8; let weight = 3;
                 
@@ -384,9 +384,11 @@
                 const confText = isMeasured ? "Öncü / Ölçülmüş Zemin" : "Varsayılan Zemin (Global)";
                 const confClass = isMeasured ? "badge-measured" : "badge-fallback";
                 const baselineVal = anomaly.baseline ? anomaly.baseline.toFixed(2) : "0.90";
+                const clusterKey = `live_${idx}`;
+                window._aiClusterRegistry[clusterKey] = anomaly;
 
                 const infoWindow = new google.maps.InfoWindow({
-                    content: `<div style="color: black; padding: 8px; font-family: sans-serif; max-width: 280px;">
+                    content: `<div style="color: black; padding: 8px; font-family: sans-serif; max-width: 300px;">
                                 <strong style="font-size:14px; color: #1e293b;">🚨 Canlı Sistem Uyarısı</strong><br>
                                 <div class="conf-badge ${confClass}">${confText}</div>
                                 <hr style="margin:8px 0; border: 0; border-top: 1px solid #cbd5e1;">
@@ -395,6 +397,8 @@
                                 <b>📉 Zemin Ortalaması:</b> ${baselineVal}<br>
                                 <b>📈 Mikro Deprem:</b> ${anomaly.earthquake_count || 0}<br>
                                 <div style="margin-top: 10px; padding: 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 12px; font-style: italic; color: #334155; line-height: 1.4;">${anomaly.user_note || userNote}</div>
+                                <button onclick="interpretClusterWithAI('${clusterKey}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:6px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600;">🧠 Gemini ile Sismotektonik Yorumla</button>
+                                <div id="ai_box_${clusterKey}" style="display:none; margin-top:8px; padding:8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; font-size:12px; color:#1e3a8a; line-height:1.4;"></div>
                              </div>`
                 });
                 
@@ -618,7 +622,7 @@
                 if (data.error) { statusDiv.style.color = '#ef4444'; statusDiv.innerText = 'Hata: ' + data.error; return; }
                 if (typeof anomalyCircles !== 'undefined') { anomalyCircles.forEach(circle => circle.setMap(null)); anomalyCircles = []; }
 
-                data.anomalies.forEach(anomaly => {
+                data.anomalies.forEach((anomaly, idx) => {
                     const center = { lat: anomaly.latitude, lng: anomaly.longitude };
                     let ringColor = '#dc2626'; let strokeOp = 0.8; let weight = 3;
                     
@@ -643,9 +647,11 @@
                     const histConfText = histMeasured ? "Öncü / Ölçülmüş Zemin" : "Varsayılan Zemin (Global)";
                     const histConfClass = histMeasured ? "badge-measured" : "badge-fallback";
                     const histBaselineVal = anomaly.baseline ? anomaly.baseline.toFixed(2) : "0.90";
+                    const histKey = `hist_${idx}`;
+                    window._aiClusterRegistry[histKey] = anomaly;
 
                     const infoWindow = new google.maps.InfoWindow({
-                        content: `<div style="color: black; padding: 8px; font-family: sans-serif; max-width: 280px;">
+                        content: `<div style="color: black; padding: 8px; font-family: sans-serif; max-width: 300px;">
                                     <strong style="font-size:14px; color: #1e293b;">Tarihsel Analiz (${file.name})</strong><br>
                                     <div class="conf-badge ${histConfClass}">${histConfText}</div>
                                     <hr style="margin:8px 0; border: 0; border-top: 1px solid #cbd5e1;">
@@ -655,6 +661,8 @@
                                     <b>🔥 Maksimum sarsıntı:</b> ${anomaly.max_magnitude ? anomaly.max_magnitude.toFixed(1) : "0.0"}<br>
                                     <b>📈 Mikro Deprem:</b> ${anomaly.earthquake_count}<br>
                                     <div style="margin-top: 10px; padding: 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 12px; font-style: italic; color: #334155; line-height: 1.4;">${anomaly.user_note}</div>
+                                    <button onclick="interpretClusterWithAI('${histKey}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:6px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600;">🧠 Gemini ile Sismotektonik Yorumla</button>
+                                    <div id="ai_box_${histKey}" style="display:none; margin-top:8px; padding:8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; font-size:12px; color:#1e3a8a; line-height:1.4;"></div>
                                   </div>`
                     });
                     
@@ -672,6 +680,26 @@
                 statusDiv.style.color = '#10b981';
                 statusDiv.innerText = `Analiz tamamlandı! ${data.count} riskli küme haritalandı.`;
             } catch (err) { console.error('Fetch error:', err); }
+        }
+
+        window._aiClusterRegistry = window._aiClusterRegistry || {};
+        async function interpretClusterWithAI(clusterKey) {
+            const box = document.getElementById(`ai_box_${clusterKey}`);
+            const payload = window._aiClusterRegistry[clusterKey];
+            if (!box || !payload) return;
+            box.style.display = 'block';
+            box.textContent = '⏳ Gemini sismotektonik analiz hazırlanıyor...';
+            try {
+                const resp = await fetch('/api/ai-interpret', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await resp.json();
+                box.textContent = data.commentary || 'Yorum üretilemedi.';
+            } catch (err) {
+                box.textContent = '⚠️ AI yorum servisine ulaşılamadı.';
+            }
         }
     </script>
     <script>

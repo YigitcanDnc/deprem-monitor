@@ -9,6 +9,7 @@ Sismik Radar API - Gerçek Zamanlı Deprem Takip, Anomali Tespiti ve Telegram Uy
 from contextlib import asynccontextmanager
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+import html
 from io import StringIO
 import asyncio
 import json
@@ -17,10 +18,11 @@ import threading
 import time
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, UploadFile
+from fastapi import Body, FastAPI, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from google import genai
 import numpy as np
 import pandas as pd
 import requests
@@ -37,6 +39,8 @@ PORT = int(os.getenv("PORT", "8000"))
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 GOOGLE_MAPS_API_KEY = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
 
 KANDILLI_PRIMARY_URL = "https://api.orhanaydogdu.com.tr/deprem/kandilli/live?limit=500"
 KANDILLI_FALLBACK_URL = "http://www.koeri.boun.edu.tr/scripts/lst0.asp"
@@ -60,6 +64,8 @@ def get_tr_naive_now() -> datetime:
 START_TIME_MONOTONIC = time.monotonic()
 _data_lock = threading.Lock()
 _state_lock = threading.Lock()
+_ai_cache_lock = threading.Lock()
+_ai_cache: dict[tuple, str] = {}
 
 cached_earthquakes: list[dict] = []
 last_update: datetime = get_tr_now()
@@ -164,6 +170,64 @@ def send_telegram_alert(message: str) -> bool:
     except Exception as e:
         print(f"Telegram Gönderim Hatası: {e}")
         return False
+
+
+def generate_seismic_ai_commentary(anom: dict) -> str | None:
+    """Gemini 4 Hydrogen (Interactions API) ile sismotektonik küme yorumu üretir."""
+    api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
+    if not api_key:
+        return None
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-4-hydrogen"
+
+    cache_key = (
+        str(anom.get("grid_key", "")),
+        str(anom.get("description", "")),
+        int(anom.get("earthquake_count", 0) or 0),
+        str(anom.get("alert_level", "")),
+    )
+    with _ai_cache_lock:
+        if cache_key in _ai_cache:
+            return _ai_cache[cache_key]
+
+    system_instruction = (
+        "Sen Türkiye sismotektoniği ve istatistiksel deprem fiziği (Gutenberg-Richter b-değeri, "
+        "Gardner-Knopoff artçı temizleme, DBSCAN kümeleme) konusunda uzman bir sismoloji ve inşaat mühendisliği "
+        "asistanısın. Yanıtın kesinlikle Türkçe, net, bilimsel ve 2-3 cümle uzunluğunda olsun. "
+        "Verilen koordinat ve bölgeye göre muhtemel aktif fay kuşağını (KAFZ, DAFZ, Ege Graben Sistemi, "
+        "Helenik/Kıbrıs Yayı vb.), güncel b-değerinin zemin ortalamasına göre sapmasını, artçı temizliği sonrası "
+        "kalan olay sayısını ve maksimum büyüklüğü yorumla. Bu analizin kesin bir deprem tahmini olmadığını, "
+        "yalnızca istatistiksel stres/deşarj izlemesi olduğunu açıkça hissettir."
+    )
+    prompt = (
+        f"Bölge: {anom.get('location', 'Bilinmiyor')}\n"
+        f"Grid: {anom.get('grid_key', '-')} | Merkez: {anom.get('latitude', '-')}, {anom.get('longitude', '-')} "
+        f"(Yarıçap: {anom.get('radius_km', '-')} km)\n"
+        f"Alarm Seviyesi: {anom.get('alert_level', '-')}\n"
+        f"Güncel b-Değeri: {anom.get('description', '-')} | Zemin b-Değeri: {anom.get('baseline', 0.9)} "
+        f"({anom.get('baseline_confidence', 'fallback')})\n"
+        f"Artçılar Hariç Sarsıntı Sayısı: {anom.get('earthquake_count', 0)} | "
+        f"Maksimum Büyüklük: M{anom.get('max_magnitude', 0)}\n"
+        f"Sistem Notu: {anom.get('user_note', '')}"
+    )
+
+    try:
+        client = genai.Client(api_key=api_key)
+        interaction = client.interactions.create(
+            model=model,
+            input=prompt,
+            system_instruction=system_instruction,
+            store=False,
+        )
+        text = (interaction.output_text or "").strip()
+        if text:
+            with _ai_cache_lock:
+                if len(_ai_cache) >= 200:
+                    _ai_cache.clear()
+                _ai_cache[cache_key] = text
+        return text or None
+    except Exception as e:
+        print(f"Gemini AI Yorum Hatası: {e}")
+        return None
 
 
 def calculate_mc_and_b(magnitudes):
@@ -471,6 +535,10 @@ async def background_radar_scan() -> None:
                         msg += f"🔥 <b>Max Büyüklük:</b> M{anom['max_magnitude']}\n\n"
                         msg += f"📝 <b>Not:</b> {anom['user_note']}"
 
+                        ai_text = await asyncio.to_thread(generate_seismic_ai_commentary, anom)
+                        if ai_text:
+                            msg += f"\n\n🧠 <b>Gemini Sismotektonik Yorum:</b> {html.escape(ai_text)}"
+
                         if await asyncio.to_thread(send_telegram_alert, msg):
                             alerted_grids[grid_key] = now_naive
                             state_dirty = True
@@ -516,9 +584,9 @@ if os.path.exists("frontend"):
 async def serve_index():
     try:
         with open("frontend/index.html", "r", encoding="utf-8") as f:
-            html = f.read()
+            html_content = f.read()
         maps_key = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
-        return html.replace("{{GOOGLE_MAPS_API_KEY}}", maps_key)
+        return html_content.replace("{{GOOGLE_MAPS_API_KEY}}", maps_key)
     except Exception as e:
         return f"<h1>Hata</h1><p>frontend/index.html dosyası bulunamadı: {e}</p>"
 
@@ -533,9 +601,35 @@ def health_check():
         "baseline_grids": len(baseline_b_values),
         "telegram_configured": bool(TELEGRAM_TOKEN and CHAT_ID),
         "maps_key_configured": bool(os.getenv("GOOGLE_MAPS_API_KEY", "").strip()),
+        "gemini_configured": bool(os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()),
+        "gemini_model": os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-4-hydrogen",
         "last_update": last_update.isoformat(),
         "source_status": source_status,
     }
+
+
+@app.post("/api/ai-interpret")
+async def ai_interpret(payload: dict = Body(...)):
+    api_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
+    model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-4-hydrogen"
+    if not api_key:
+        return {
+            "status": "disabled",
+            "model": model,
+            "commentary": (
+                "AI yorumu için .env dosyasında GEMINI_API_KEY tanımlanmalıdır "
+                "(Google AI Studio / Developer Program kredisi ile ücretsiz kullanabilirsiniz)."
+            ),
+        }
+
+    text = await asyncio.to_thread(generate_seismic_ai_commentary, payload)
+    if not text:
+        return {
+            "status": "error",
+            "model": model,
+            "commentary": "Gemini API şu anda yanıt üretemedi. Lütfen anahtarınızı ve kotanızı kontrol edin.",
+        }
+    return {"status": "ok", "model": model, "commentary": text}
 
 
 @app.get("/api/earthquakes")

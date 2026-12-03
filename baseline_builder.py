@@ -1,73 +1,88 @@
 # -*- coding: utf-8 -*-
-import pandas as pd
-import numpy as np
+"""
+Tüm Türkiye Zemin b-Değeri (Baseline) Üretici
+- Varsayılan olarak afad_2012_2026_temiz.csv (yoksa afad_katalog.csv) dosyasını okur.
+- 2021+ stabil ağ verisini (M >= 1.0) kullanarak 0.5° ve 0.25° gridler için Aki-Utsu b-değerini hesaplar.
+"""
 from collections import Counter
 import json
+import os
 
-# --- AKI-UTSU B-DEGERI HESAPLAMA ---
+import numpy as np
+import pandas as pd
+
+
 def calculate_mc_and_b(magnitudes):
-    if len(magnitudes) < 50: return None, len(magnitudes)
-    
+    if len(magnitudes) < 50:
+        return None, len(magnitudes)
+
     mags_rounded = np.round(magnitudes, 1)
     counts = Counter(mags_rounded)
-    if not counts: return None, 0
-    
+    if not counts:
+        return None, 0
+
     maxc = max(counts.keys(), key=lambda k: counts[k])
-    mc = maxc + 0.2 
-    
+    mc = maxc + 0.2
+
     valid_mags = [m for m in magnitudes if m >= mc]
     n_valid = len(valid_mags)
-    
-    if n_valid < 50: 
+
+    if n_valid < 50:
         return None, n_valid
-    
+
     mean_mag = np.mean(valid_mags)
     try:
         b_val = np.log10(np.e) / (mean_mag - (mc - 0.05))
-        return round(b_val, 3), n_valid
-    except:
+        return round(float(b_val), 3), n_valid
+    except Exception:
         return None, n_valid
 
-print("Zemin Etudu Basladi. AFAD verisi okunuyor...")
 
-try:
-    df = pd.read_csv('afad_katalog.csv', encoding='utf-8')
-except UnicodeDecodeError:
-    df = pd.read_csv('afad_katalog.csv', encoding='iso-8859-9')
+def build_baselines(csv_path=None):
+    if csv_path is None:
+        csv_path = "afad_2012_2026_temiz.csv" if os.path.exists("afad_2012_2026_temiz.csv") else "afad_katalog.csv"
 
-df['ParsedDate'] = pd.to_datetime(df['Date'], format='%d/%m/%Y %H:%M:%S', errors='coerce')
+    print(f"Zemin Etüdü Başladı. AFAD verisi okunuyor: {csv_path}")
 
-# --- YENİ: TEMPORAL HOMOJENLİK FİLTRESİ (Son 5 Yıl) ---
-# Agin stabil oldugu 2021 ve sonrasi verileri aliyoruz
-df = df[df['ParsedDate'] >= pd.Timestamp('2021-01-01')]
-df = df[df['Magnitude'] >= 1.0]
+    df = None
+    for enc in ("utf-8-sig", "utf-8", "iso-8859-9", "cp1254"):
+        try:
+            df = pd.read_csv(csv_path, encoding=enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if df is None:
+        raise ValueError(f"CSV dosyası okunamadı: {csv_path}")
 
-min_date = df['ParsedDate'].min().strftime('%d.%m.%Y')
-max_date = df['ParsedDate'].max().strftime('%d.%m.%Y')
-print(f"\nRafine Edilmis Tarih Araligi: {min_date} - {max_date}")
+    df["ParsedDate"] = pd.to_datetime(df["Date"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
+    if df["ParsedDate"].isna().mean() > 0.2:
+        df["ParsedDate"] = pd.to_datetime(df["Date"], dayfirst=True, errors="coerce")
 
-df = df.dropna(subset=['Latitude', 'Longitude', 'Magnitude'])
+    df = df.dropna(subset=["Latitude", "Longitude", "Magnitude", "ParsedDate"])
+    df = df[(df["ParsedDate"] >= pd.Timestamp("2021-01-01")) & (df["Magnitude"] >= 1.0)].copy()
 
-df['grid_lat'] = np.floor(df['Latitude'] / 0.5) * 0.5
-df['grid_lon'] = np.floor(df['Longitude'] / 0.5) * 0.5
+    min_date = df["ParsedDate"].min().strftime("%d.%m.%Y")
+    max_date = df["ParsedDate"].max().strftime("%d.%m.%Y")
+    print(f"Rafine Edilmiş Tarih Aralığı: {min_date} - {max_date} ({len(df):,} deprem)")
 
-baselines = {}
-skipped_count = 0
+    for step, out_file in ((0.5, "baseline_b_values.json"), (0.25, os.path.join("research", "baseline_b_values_025.json"))):
+        grid_lat = np.floor(df["Latitude"] / step) * step
+        grid_lon = np.floor(df["Longitude"] / step) * step
 
-print("\nBolgelerin 5 yillik (Stabil Ag) stres ortalamalari hesaplaniyor...\n")
+        baselines = {}
+        skipped = 0
+        for (lat, lon), group in df.groupby([grid_lat, grid_lon]):
+            b_val, n_valid = calculate_mc_and_b(group["Magnitude"].values)
+            if b_val is not None:
+                baselines[f"{float(lat)},{float(lon)}"] = b_val
+            elif n_valid > 0:
+                skipped += 1
 
-for (lat, lon), group in df.groupby(['grid_lat', 'grid_lon']):
-    b_val, n_valid = calculate_mc_and_b(group['Magnitude'].values)
-    
-    if b_val is not None:
-        baselines[f"{lat},{lon}"] = b_val
-    else:
-        if n_valid > 0:
-            print(f"ATLANDI ({lat},{lon}): Sadece {n_valid} gecerli deprem (Min: 50)")
-            skipped_count += 1
+        os.makedirs(os.path.dirname(out_file) or ".", exist_ok=True)
+        with open(out_file, "w", encoding="utf-8") as f:
+            json.dump(baselines, f, indent=4, sort_keys=True)
+        print(f"Kaydedildi ({step}°): {out_file} -> {len(baselines)} grid aktif ({skipped} atlandı)")
 
-with open('baseline_b_values.json', 'w', encoding='utf-8') as f:
-    json.dump(baselines, f, indent=4)
 
-print(f"\nTamamlandi! {len(baselines)} grid basariyla kaydedildi.")
-print(f"{skipped_count} grid, istatistiksel gurultu (yetersiz veri) sebebiyle atlandi.")
+if __name__ == "__main__":
+    build_baselines()
