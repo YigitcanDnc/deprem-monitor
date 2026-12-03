@@ -25,6 +25,8 @@ api_log.txt
 # Large catalogs & local databases
 *.csv
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 frontend/turkey_fault_lines.json
