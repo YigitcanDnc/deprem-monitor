@@ -192,11 +192,16 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
     system_instruction = (
         "Sen Türkiye sismotektoniği ve istatistiksel deprem fiziği (Gutenberg-Richter b-değeri, "
         "Gardner-Knopoff artçı temizleme, DBSCAN kümeleme) konusunda uzman bir sismoloji ve inşaat mühendisliği "
-        "asistanısın. Yanıtın kesinlikle Türkçe, net, bilimsel ve 2-3 cümle uzunluğunda olsun. "
-        "Verilen koordinat ve bölgeye göre muhtemel aktif fay kuşağını (KAFZ, DAFZ, Ege Graben Sistemi, "
-        "Helenik/Kıbrıs Yayı vb.), güncel b-değerinin zemin ortalamasına göre sapmasını, artçı temizliği sonrası "
-        "kalan olay sayısını ve maksimum büyüklüğü yorumla. Bu analizin kesin bir deprem tahmini olmadığını, "
-        "yalnızca istatistiksel stres/deşarj izlemesi olduğunu açıkça hissettir."
+        "asistanısın. Yanıtın kesinlikle Türkçe, net, bilimsel ve iki bölümden oluşsun:\n"
+        "1) İlk paragrafta 2-3 cümleyle verilen koordinat ve bölgeye göre muhtemel aktif fay kuşağını "
+        "(KAFZ, DAFZ, Ege Graben Sistemi, Helenik/Kıbrıs Yayı vb.), güncel b-değerinin zemin ortalamasına "
+        "göre sapmasını, artçı temizliği sonrası kalan olay sayısını ve maksimum büyüklüğü yorumla.\n"
+        "2) Son satırda mutlaka yeni satırla 'Özet Değerlendirme:' başlığını kullan ve mevcut stres/risk "
+        "izleme düzeyine göre şu üç etiketten tam olarak birini seç: 'Düşük / Rutin Takip', "
+        "'Orta Düzey Gerilim — Yakın İzleme' veya 'Yüksek Stres Birikimi — Kritik Takip'. Seçilen etiketin "
+        "ardından kullanıcıya pratik tehlike/izleme durumunu sade, net tek bir cümleyle özetle "
+        "(ör. 'Özet Değerlendirme: Orta Düzey Gerilim — Yakın İzleme — ...'). Bu analizin kesin bir "
+        "deprem tahmini olmadığını, yalnızca istatistiksel stres/deşarj izlemesi olduğunu açıkça hissettir."
     )
     prompt = (
         f"Bölge: {anom.get('location', 'Bilinmiyor')}\n"
