@@ -2,63 +2,74 @@
 <html lang="tr">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Sismik Radar</title>
-    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+    <title>Sismik Radar — İstatistiksel Deprem İzleme Paneli</title>
+
     <link rel="shortcut icon" type="image/x-icon" href="/frontend/favicon.ico">
     <link rel="icon" type="image/x-icon" href="/frontend/favicon.ico">
-    
+
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #0d1117; color: #c9d1d9; overflow-x: hidden; }
-        #header { background: linear-gradient(135deg, #1f2937 0%, #111827 100%); padding: 15px; text-align: center; box-shadow: 0 4px 12px rgba(0,0,0,0.5); border-bottom: 3px solid #dc2626; }
-        #header h1 { font-size: 1.8em; margin-bottom: 5px; color: #f3f4f6; font-weight: 700; }
-        #header p { opacity: 0.85; font-size: 0.9em; color: #d1d5db; }
-        #controls { background: #161b22; padding: 10px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; border-bottom: 2px solid #30363d; }
-        .btn { background: linear-gradient(135deg, #dc2626, #991b1b); color: white; border: none; padding: 8px 15px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; transition: all 0.3s; white-space: nowrap; }
-        .btn:hover { background: linear-gradient(135deg, #b91c1c, #7f1d1d); transform: translateY(-2px); }
-        .filter-group { display: flex; gap: 5px; align-items: center; }
+        :focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+
+        #header { background: linear-gradient(135deg, #1f2937 0%, #111827 100%); padding: 15px; text-align: center; box-shadow: 0 4px 12px rgba(0,0,0,0.5); border-bottom: 3px solid #2563eb; }
+        #header h1 { font-size: 1.65em; margin-bottom: 5px; color: #f3f4f6; font-weight: 700; }
+        #header p { opacity: 0.9; font-size: 0.88em; color: #cbd5e1; }
+
+        #controls { background: #161b22; padding: 10px 14px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; border-bottom: 2px solid #30363d; }
+        .btn { background: linear-gradient(135deg, #dc2626, #991b1b); color: white; border: none; padding: 8px 15px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; transition: all 0.2s; white-space: nowrap; min-height: 34px; }
+        .btn:hover { background: linear-gradient(135deg, #b91c1c, #7f1d1d); transform: translateY(-1px); }
+        .filter-group { display: flex; gap: 6px; align-items: center; }
         .filter-group label { font-size: 13px; color: #d1d5db; font-weight: 500; white-space: nowrap; }
-        .filter-group select, .filter-group input { background: #0d1117; color: #f3f4f6; border: 1.5px solid #30363d; padding: 6px 10px; border-radius: 6px; font-size: 13px; }
-        #mainContainer { display: flex; height: calc(100vh - 180px); }
-        #leftPanel { width: 320px; background: #161b22; border-right: 2px solid #30363d; overflow-y: auto; padding: 15px; }
-        #map { flex: 1; }
-        .panel-section { margin-bottom: 20px; background: #1f2937; padding: 15px; border-radius: 8px; border: 1px solid #30363d; }
-        .panel-section h3 { font-size: 1em; margin-bottom: 10px; color: #f3f4f6; border-bottom: 2px solid #dc2626; padding-bottom: 5px; }
-        .earthquake-item { background: #0d1117; padding: 10px; margin: 8px 0; border-radius: 6px; border-left: 4px solid; cursor: pointer; transition: all 0.2s; }
-        .earthquake-item:hover { transform: translateX(5px); box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
+        .filter-group select, .filter-group input { background: #0d1117; color: #f3f4f6; border: 1.5px solid #30363d; padding: 6px 10px; border-radius: 6px; font-size: 13px; min-height: 34px; }
+
+        #mainContainer { display: flex; height: calc(100vh - 140px); min-height: 520px; }
+        #leftPanel { width: 340px; background: #161b22; border-right: 2px solid #30363d; overflow-y: auto; padding: 14px; }
+        #map { flex: 1; position: relative; }
+
+        .panel-section { margin-bottom: 16px; background: #1f2937; padding: 14px; border-radius: 8px; border: 1px solid #30363d; }
+        .panel-section h2 { font-size: 0.98em; margin-bottom: 10px; color: #f3f4f6; border-bottom: 2px solid #2563eb; padding-bottom: 5px; }
+
+        .scope-box { margin-bottom: 14px; padding: 10px 12px; background: rgba(30, 58, 138, 0.22); border: 1px solid rgba(96, 165, 250, 0.45); border-radius: 8px; font-size: 12px; color: #dbeafe; line-height: 1.45; }
+
+        .earthquake-item { display: block; width: 100%; text-align: left; background: #0d1117; padding: 10px; margin: 8px 0; border-radius: 6px; border: 1px solid #21262d; border-left: 4px solid; cursor: pointer; transition: transform 0.2s, box-shadow 0.2s; color: inherit; font-family: inherit; }
+        .earthquake-item:hover { transform: translateX(4px); box-shadow: 0 2px 8px rgba(0,0,0,0.35); }
         .earthquake-item.mag-high { border-left-color: #dc2626; }
         .earthquake-item.mag-medium { border-left-color: #f97316; }
         .earthquake-item.mag-low { border-left-color: #eab308; }
-        .eq-magnitude { font-size: 1.3em; font-weight: bold; color: #dc2626; }
-        .eq-location { font-size: 0.85em; color: #9ca3af; margin-top: 3px; }
-        .eq-time { font-size: 0.75em; color: #6b7280; margin-top: 3px; }
-        
-        /* Lejant Alanı */
-        .legend { background: rgba(22, 27, 34, 0.95); padding: 15px; margin: 10px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.5); border: 1.5px solid #30363d; min-width: 180px; }
-        .legend h4 { margin: 0; color: #f3f4f6; font-size: 14px; font-weight: 600; }
-        .legend-item { display: flex; align-items: center; margin: 8px 0 0 0; font-size: 12px; color: #c9d1d9; }
-        .legend-color { width: 20px; height: 20px; border-radius: 50%; margin-right: 8px; border: 2px solid #30363d; }
-        
-        /* Güven Seviyesi Etiketleri */
-        .conf-badge { display: inline-block; padding: 2px 5px; border-radius: 4px; font-size: 11px; font-weight: bold; margin-top: 4px; }
-        .badge-measured { background: rgba(37, 99, 235, 0.2); color: #60a5fa; border: 1px solid rgba(37, 99, 235, 0.4); }
-        .badge-fallback { background: rgba(156, 163, 175, 0.15); color: #9ca3af; border: 1px solid rgba(156, 163, 175, 0.3); }
+        .eq-magnitude { font-size: 1.2em; font-weight: bold; color: #f87171; }
+        .eq-location { font-size: 0.85em; color: #cbd5e1; margin-top: 3px; }
+        .eq-time { font-size: 0.75em; color: #94a3b8; margin-top: 3px; }
 
-        .checkbox-group { display: flex; align-items: center; margin: 0; cursor: pointer; }
-        .checkbox-group input[type="checkbox"] { margin-right: 8px; cursor: pointer; }
-        .checkbox-group label { font-size: 13px; }
-        
-        #sideAlert { background: linear-gradient(135deg, #b91c1c, #7f1d1d); border: 1px solid #dc2626; color: white; padding: 12px; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: center; margin-bottom: 15px; display: none; box-shadow: 0 4px 10px rgba(0,0,0,0.4); }
-        .lab-btn { background: #2563eb; color: white; border: none; padding: 10px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; width: 100%; text-align: center; transition: background 0.3s; margin-top: 10px; display: block; }
+        /* Lejant Alanı */
+        .legend { background: rgba(22, 27, 34, 0.96); padding: 12px 14px; margin: 10px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.5); border: 1.5px solid #30363d; min-width: 185px; }
+        .legend-heading { margin: 0; font-size: 14px; font-weight: 600; }
+        .legend-toggle { width: 100%; background: transparent; border: none; color: #f3f4f6; font: inherit; cursor: pointer; display: flex; justify-content: space-between; align-items: center; padding: 2px 0; min-height: 28px; }
+        .legend-item { display: flex; align-items: center; margin: 8px 0 0 0; font-size: 12px; color: #c9d1d9; }
+        .legend-color { width: 18px; height: 18px; border-radius: 50%; margin-right: 8px; border: 2px solid #30363d; }
+
+        /* Düğüm ve Kalıcılık Etiketleri */
+        .conf-badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; margin-top: 4px; margin-right: 4px; }
+        .badge-measured { background: rgba(37, 99, 235, 0.14); color: #1d4ed8; border: 1px solid rgba(37, 99, 235, 0.35); }
+        .badge-persisted { background: rgba(22, 163, 74, 0.14); color: #15803d; border: 1px solid rgba(22, 163, 74, 0.35); }
+        .badge-pending { background: rgba(234, 179, 8, 0.16); color: #a16207; border: 1px solid rgba(234, 179, 8, 0.4); }
+        .badge-watch { background: rgba(100, 116, 139, 0.15); color: #334155; border: 1px solid rgba(100, 116, 139, 0.35); }
+
+        .checkbox-group { display: flex; align-items: center; margin: 0; min-height: 30px; }
+        .checkbox-group input[type="checkbox"] { margin-right: 6px; cursor: pointer; width: 16px; height: 16px; }
+        .checkbox-group label { font-size: 13px; cursor: pointer; color: #d1d5db; }
+
+        #sideAlert { border: 1px solid #eab308; background: linear-gradient(135deg, #334155, #1e293b); color: #fef08a; padding: 11px; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: center; margin-bottom: 14px; display: none; box-shadow: 0 4px 10px rgba(0,0,0,0.35); }
+        .lab-btn { background: #2563eb; color: white; border: none; padding: 10px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; width: 100%; text-align: center; transition: background 0.2s; margin-top: 10px; display: block; min-height: 38px; }
         .lab-btn:hover { background: #1d4ed8; }
-        .afad-link { display: inline-block; margin-top: 8px; font-size: 12px; color: #3b82f6; text-decoration: none; font-weight: 500; transition: color 0.2s; }
-        .afad-link:hover { color: #60a5fa; text-decoration: underline; }
-        .date-range-box { margin-top: 10px; padding: 8px; background: #0d1117; border-radius: 6px; border: 1px dashed #2563eb; font-size: 12px; color: #22c55e; display: none; line-height: 1.4; }
+        .afad-link { display: inline-block; margin-top: 8px; font-size: 12px; color: #60a5fa; text-decoration: none; font-weight: 500; padding: 4px 0; }
+        .afad-link:hover { color: #93c5fd; text-decoration: underline; }
+        .date-range-box { margin-top: 10px; padding: 8px; background: #0d1117; border-radius: 6px; border: 1px dashed #2563eb; font-size: 12px; color: #4ade80; display: none; line-height: 1.4; }
         .map-fallback-notice { display: none; padding: 16px; margin: 12px; border-radius: 8px; background: #1f2937; border: 1px solid #f59e0b; color: #fde68a; font-size: 13px; line-height: 1.5; }
 
         @media (max-width: 768px) {
-            #header h1 { font-size: 1.25em; }
+            #header h1 { font-size: 1.2em; }
             #controls { gap: 8px; padding: 8px; }
             #mainContainer { flex-direction: column; height: auto; }
             #leftPanel { width: 100%; border-right: none; border-bottom: 2px solid #30363d; max-height: none; }
@@ -68,19 +79,19 @@
     </style>
 </head>
 <body>
-    <div id="header">
-        <h1>🚨 Deprem Takip ve Anomali Tespit Sistemi</h1>
-        <p>Türkiye ve Global Deprem Verileri - Gerçek Zamanlı İzleme</p>
-    </div>
-    
-    <div id="controls">
-        <button class="btn" onclick="refreshData()">🔄 Güncel</button>
+    <header id="header">
+        <h1>📡 Sismik Radar — İstatistiksel Deprem İzleme Paneli</h1>
+        <p>Tek Yetkili AFAD Kataloğu · Uhrhammer (1986) · Sabit 0.25° ZMAP (N=60 / 180g) · Deneysel Bilgi Paneli</p>
+    </header>
+
+    <nav id="controls" aria-label="Harita filtreleri">
+        <button type="button" class="btn" onclick="refreshData()">🔄 Güncel</button>
         <div class="filter-group">
-            <label>Min Büyüklük:</label>
+            <label for="magFilter">Min Büyüklük:</label>
             <input type="number" id="magFilter" value="2.5" step="0.5" min="0" max="10" onchange="filterEarthquakes()">
         </div>
         <div class="filter-group" id="timeFilterGroup">
-            <label>Zaman:</label>
+            <label for="timeFilter">Zaman:</label>
             <select id="timeFilter" onchange="filterEarthquakes()">
                 <option value="24">Son 24 Saat</option>
                 <option value="48" selected>Son 48 Saat</option>
@@ -88,7 +99,7 @@
             </select>
         </div>
         <div class="filter-group">
-            <label>Görünüm:</label>
+            <label for="viewMode">Görünüm:</label>
             <select id="viewMode" onchange="changeViewMode()">
                 <option value="markers" selected>Noktalar</option>
                 <option value="heatmap">Isı Haritası</option>
@@ -106,51 +117,60 @@
             <input type="checkbox" id="showPlates" onchange="togglePlates()">
             <label for="showPlates">Tektonik Plakalar</label>
         </div>
-    </div>
-    
-    <div id="mainContainer">
-        <div id="leftPanel">
-            <div id="sideAlert">🚨 0 Bölgede Anomali Saptandı</div>
+    </nav>
 
-            <div id="labSection" class="panel-section">
-                <h3>🔬 Sismik Laboratuvar</h3>
-                <p style="font-size: 12px; color: #94a3b8; line-height: 1.5;">AFAD'dan indirdiğiniz geçmiş tarihli CSV dosyasını yükleyerek faylardaki kilitlenmeyi haritada analiz edin.</p>
-                <input type="file" id="csvFileInput" accept=".csv" style="display: none;" onchange="analyzeHistoricalData(event)">
-                <button class="lab-btn" onclick="document.getElementById('csvFileInput').click()">📂 CSV Yükle ve Analiz Et</button>
-                <a href="https://deprem.afad.gov.tr/event-catalog" target="_blank" class="afad-link">🔗 AFAD Deprem Kataloğu Sitesi</a>
-                <div id="csvDateRange" class="date-range-box"></div>
-                <div id="labStatus" style="margin-top: 10px; font-size: 12px; color: #fbbf24; display: none;">Analiz ediliyor, lütfen bekleyin...</div>
+    <main id="mainContainer">
+        <aside id="leftPanel" aria-label="İstatistikler ve sismik laboratuvar">
+            <div id="sideAlert" role="status" aria-live="polite"></div>
+
+            <div class="scope-box">
+                <strong>Bilimsel Kapsam (Faz 2):</strong> Deprem tahmini yapmaz; Faz 2 Molchan doğrulamasına göre yalnızca istatistiksel b-değeri izleme ve bilgi panelidir.
             </div>
 
-            <div id="statsSection" class="panel-section">
-                <h3>📊 İstatistikler</h3>
-                <div style="color: #9ca3af; font-size: 0.9em; line-height: 1.8;">
+            <section id="labSection" class="panel-section" aria-labelledby="labHeading">
+                <h2 id="labHeading">🔬 Sismik Laboratuvar</h2>
+                <p style="font-size: 12px; color: #cbd5e1; line-height: 1.5;">AFAD'dan indirdiğiniz geçmiş tarihli CSV dosyasını yükleyerek dönem içi kümelerdeki istatistiksel b-değeri değişimlerini haritada inceleyin.</p>
+                <input type="file" id="csvFileInput" accept=".csv" style="display: none;" onchange="analyzeHistoricalData(event)">
+                <button type="button" class="lab-btn" onclick="document.getElementById('csvFileInput').click()">📂 CSV Yükle ve Analiz Et</button>
+                <a href="https://deprem.afad.gov.tr/event-catalog" target="_blank" rel="noopener noreferrer" class="afad-link">🔗 AFAD Deprem Kataloğu Sitesi</a>
+                <div id="csvDateRange" class="date-range-box"></div>
+                <div id="labStatus" role="status" aria-live="polite" style="margin-top: 10px; font-size: 12px; color: #fbbf24; display: none;">Analiz ediliyor, lütfen bekleyin...</div>
+            </section>
+
+            <section id="statsSection" class="panel-section" aria-labelledby="statsHeading">
+                <h2 id="statsHeading">📊 İstatistikler</h2>
+                <div style="color: #cbd5e1; font-size: 0.88em; line-height: 1.8;">
                     <div><strong>Toplam Deprem:</strong> <span id="stat1">-</span></div>
-                    <div><strong>En Büyük Deprem:</strong> <span id="stat2">-</span></div>
-                    <div><strong>Aktif Anomali:</strong> <span id="stat3">-</span></div>
+                    <div><strong>En Büyük Deprem (24s):</strong> <span id="stat2">-</span></div>
+                    <div><strong>İzlenen ZMAP Düğümü:</strong> <span id="stat3">-</span></div>
+                    <div><strong>Aktif / Toplam Düğüm:</strong> <span id="stat5">-</span></div>
+                    <div><strong>Katalog:</strong> <span id="stat6">AFAD</span></div>
                     <div><strong>Son Güncelleme:</strong> <span id="stat4">-</span></div>
                 </div>
-            </div>
-            
-            <div id="topSection" class="panel-section">
-                <h3>🔥 En Büyük 5 Deprem</h3>
+            </section>
+
+            <section id="topSection" class="panel-section" aria-labelledby="topHeading">
+                <h2 id="topHeading">🔥 En Büyük 5 Deprem</h2>
                 <div id="topEarthquakes">
-                    <p style="color: #6b7280; font-size: 0.85em;">Yükleniyor...</p>
+                    <p style="color: #94a3b8; font-size: 0.85em;">Yükleniyor...</p>
                 </div>
-            </div>
-        </div>
+            </section>
+        </aside>
+
         <div id="map">
             <div id="mapFallbackNotice" class="map-fallback-notice">
                 ⚠️ Harita yüklenemedi. <code>.env</code> dosyasında geçerli bir <code>GOOGLE_MAPS_API_KEY</code> tanımlı olduğundan emin olun. Sol paneldeki istatistikler ve laboratuvar analizleri çalışmaya devam eder.
             </div>
         </div>
-    </div>
-    
+    </main>
+
     <div class="legend" id="mapLegend" style="display: none;">
-        <div id="legend-header" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center;">
-            <h4>Deprem Büyüklüğü</h4>
-            <span id="legend-icon" style="margin-left:15px; font-size:12px;">▼</span>
-        </div>
+        <h3 class="legend-heading">
+            <button type="button" id="legend-header" class="legend-toggle" aria-expanded="true">
+                <span>Deprem Büyüklüğü</span>
+                <span id="legend-icon" aria-hidden="true">▼</span>
+            </button>
+        </h3>
         <div id="legend-content" style="display:block;">
             <div class="legend-item"><div class="legend-color" style="background: #22c55e;"></div><span>2.5 - 3.5</span></div>
             <div class="legend-item"><div class="legend-color" style="background: #eab308;"></div><span>3.5 - 4.5</span></div>
@@ -158,9 +178,9 @@
             <div class="legend-item"><div class="legend-color" style="background: #dc2626;"></div><span>5.5+</span></div>
         </div>
     </div>
-    
+
     <script>
-        let map;
+        let map = null;
         let markers = [];
         let heatmap = null;
         let anomalyCircles = [];
@@ -172,7 +192,17 @@
         let tectonicPlatesLoaded = false;
         let windowFaultDataLayerTurkey = null;
         let isHistoricalMode = false;
-        
+        window._aiClusterRegistry = window._aiClusterRegistry || {};
+
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         function initMap() {
             map = new google.maps.Map(document.getElementById('map'), {
                 center: { lat: 39.0, lng: 35.0 },
@@ -187,123 +217,174 @@
                     { featureType: "landscape", elementType: "geometry", stylers: [{ color: "#2d3748" }] }
                 ]
             });
-            
+
             const legendEl = document.getElementById('mapLegend');
             legendEl.style.display = 'block';
-            
-            legendEl.querySelector('#legend-header').addEventListener('click', function() {
+
+            const legendBtn = document.getElementById('legend-header');
+            legendBtn.addEventListener('click', function() {
                 const content = document.getElementById('legend-content');
                 const icon = document.getElementById('legend-icon');
-                if (content.style.display === 'none') {
-                    content.style.display = 'block';
-                    icon.innerText = '▼';
-                } else {
-                    content.style.display = 'none';
-                    icon.innerText = '▲';
-                }
+                const isHidden = content.style.display === 'none';
+                content.style.display = isHidden ? 'block' : 'none';
+                icon.textContent = isHidden ? '▼' : '▲';
+                legendBtn.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
             });
 
             map.controls[google.maps.ControlPosition.RIGHT_BOTTOM].push(legendEl);
-            
+
             map.addListener('click', () => {
-                if (currentActiveInfoWindow) { currentActiveInfoWindow.close(); currentActiveInfoWindow = null; }
+                if (currentActiveInfoWindow) {
+                    currentActiveInfoWindow.close();
+                    currentActiveInfoWindow = null;
+                }
             });
-            
+
             loadData();
         }
-        
+
         async function loadData() {
             if (isHistoricalMode) return;
             try {
-                const hours = parseInt(document.getElementById('timeFilter').value);
-                const response = await fetch(`/api/earthquakes?hours=${hours}`);
-                const data = await response.json();
-                allEarthquakes = data.earthquakes;
-                
-                const anomalyResponse = await fetch('/api/anomalies');
-                const anomalyData = await anomalyResponse.json();
-                anomalies = anomalyData.anomalies;
-                
-                const statsResponse = await fetch('/api/stats');
-                const stats = await statsResponse.json();
-                
+                const hours = parseInt(document.getElementById('timeFilter').value, 10) || 48;
+                const [eqResp, anomResp, statsResp, healthResp] = await Promise.all([
+                    fetch(`/api/earthquakes?hours=${hours}`),
+                    fetch('/api/anomalies'),
+                    fetch('/api/stats'),
+                    fetch('/api/health').catch(() => null),
+                ]);
+
+                const data = await eqResp.json();
+                const anomalyData = await anomResp.json();
+                const stats = await statsResp.json();
+                const health = healthResp && healthResp.ok ? await healthResp.json() : null;
+
+                allEarthquakes = Array.isArray(data.earthquakes) ? data.earthquakes : [];
+                anomalies = Array.isArray(anomalyData.anomalies) ? anomalyData.anomalies : [];
+
                 document.getElementById('stat1').textContent = allEarthquakes.length;
-                document.getElementById('stat2').textContent = stats.max_magnitude_24h.toFixed(1);
-                document.getElementById('stat3').textContent = stats.active_anomalies;
-                
-                // API Türkiye saati (+03:00) ISO formatında döndürür
+                document.getElementById('stat2').textContent = Number(stats.max_magnitude_24h || 0).toFixed(1);
+                document.getElementById('stat3').textContent = stats.active_anomalies ?? anomalies.length;
+
+                const evalNodes = anomalyData.evaluated_nodes ?? (health ? health.evaluated_nodes_live : null);
+                const totalNodes = health ? health.active_nodes_025 : null;
+                document.getElementById('stat5').textContent =
+                    (evalNodes !== null && totalNodes !== null) ? `${evalNodes} / ${totalNodes}` : (evalNodes ?? '-');
+
+                if (health) {
+                    const catCount = Number(health.cached_earthquakes || 0).toLocaleString('tr-TR');
+                    document.getElementById('stat6').textContent = `${health.catalog_source || 'AFAD'} (${catCount})`;
+                }
+
                 const localTime = new Date(stats.last_update);
-                document.getElementById('stat4').textContent = localTime.toLocaleTimeString('tr-TR');
-                
+                document.getElementById('stat4').textContent = !isNaN(localTime.getTime())
+                    ? localTime.toLocaleTimeString('tr-TR')
+                    : '-';
+
                 updateTopEarthquakes();
-                showAnomalyAlert(anomalies.length);
-                
-                filterEarthquakes();
-                drawAnomalyZones();
-            } catch (error) { console.error('Veri yükleme hatası:', error); }
+                showAnomalyAlert(anomalies.length, anomalies);
+
+                if (map) {
+                    filterEarthquakes();
+                    drawAnomalyZones();
+                }
+            } catch (error) {
+                console.error('Veri yükleme hatası:', error);
+            }
         }
-        
+
         function updateTopEarthquakes() {
             const sorted = [...allEarthquakes].sort((a, b) => b.magnitude - a.magnitude).slice(0, 5);
             const container = document.getElementById('topEarthquakes');
-            if (sorted.length === 0) { container.innerHTML = '<p style="color: #6b7280; font-size: 0.85em;">Veri yok</p>'; return; }
+            if (sorted.length === 0) {
+                container.innerHTML = '<p style="color: #94a3b8; font-size: 0.85em;">Veri yok</p>';
+                return;
+            }
             container.innerHTML = sorted.map(eq => {
-                const magClass = eq.magnitude >= 5 ? 'mag-high' : eq.magnitude >= 4 ? 'mag-medium' : 'mag-low';
+                const magVal = Number(eq.magnitude || 0);
+                const magClass = magVal >= 5 ? 'mag-high' : magVal >= 4 ? 'mag-medium' : 'mag-low';
                 const eqTime = new Date(eq.timestamp);
+                const locText = escapeHtml(String(eq.location || 'Bilinmiyor').substring(0, 38));
+                const latNum = Number(eq.latitude);
+                const lonNum = Number(eq.longitude);
                 return `
-                    <div class="earthquake-item ${magClass}" onclick="focusEarthquake(${eq.latitude}, ${eq.longitude})">
-                        <div class="eq-magnitude">M${eq.magnitude.toFixed(1)}</div>
-                        <div class="eq-location">${eq.location.substring(0, 35)}...</div>
-                        <div class="eq-time">${eqTime.toLocaleString('tr-TR')}</div>
-                    </div>
+                    <button type="button" class="earthquake-item ${magClass}" onclick="focusEarthquake(${latNum}, ${lonNum})">
+                        <div class="eq-magnitude">M${magVal.toFixed(1)}</div>
+                        <div class="eq-location">${locText}</div>
+                        <div class="eq-time">${!isNaN(eqTime.getTime()) ? escapeHtml(eqTime.toLocaleString('tr-TR')) : '-'}</div>
+                    </button>
                 `;
             }).join('');
         }
-        
-        function focusEarthquake(lat, lon) { map.setCenter({ lat, lng: lon }); map.setZoom(10); }
-        function getMagnitudeColor(mag) { if (mag < 3.5) return '#22c55e'; if (mag < 4.5) return '#eab308'; if (mag < 5.5) return '#f97316'; return '#dc2626'; }
-        function changeViewMode() { filterEarthquakes(); }
-        
-        function filterEarthquakes() { 
-            const viewMode = document.getElementById('viewMode').value; 
-            if (viewMode === 'heatmap') { showHeatmap(); } else { showMarkers(); } 
+
+        function focusEarthquake(lat, lon) {
+            if (!map || isNaN(lat) || isNaN(lon)) return;
+            map.setCenter({ lat, lng: lon });
+            map.setZoom(10);
         }
-        
+
+        function getMagnitudeColor(mag) {
+            if (mag < 3.5) return '#22c55e';
+            if (mag < 4.5) return '#eab308';
+            if (mag < 5.5) return '#f97316';
+            return '#dc2626';
+        }
+
+        function changeViewMode() { filterEarthquakes(); }
+
+        function filterEarthquakes() {
+            if (!map) return;
+            const viewMode = document.getElementById('viewMode').value;
+            if (viewMode === 'heatmap') {
+                showHeatmap();
+            } else {
+                showMarkers();
+            }
+        }
+
         function showMarkers() {
             if (heatmap) { heatmap.setMap(null); }
             markers.forEach(marker => marker.setMap(null));
             markers = [];
-            
-            const minMag = parseFloat(document.getElementById('magFilter').value);
+
+            const minMag = parseFloat(document.getElementById('magFilter').value) || 0;
             let filtered = allEarthquakes.filter(eq => eq.magnitude >= minMag);
-            
+
             if (!isHistoricalMode) {
-                const hours = parseInt(document.getElementById('timeFilter').value);
+                const hours = parseInt(document.getElementById('timeFilter').value, 10) || 48;
                 const cutoff = new Date(Date.now() - hours * 60 * 60 * 1000);
                 filtered = filtered.filter(eq => new Date(eq.timestamp) >= cutoff);
             }
-            
+
             const maxEq = filtered.reduce((max, eq) => eq.magnitude > max.magnitude ? eq : max, filtered[0] || { magnitude: 0 });
             filtered.forEach(eq => {
-                const color = getMagnitudeColor(eq.magnitude);
+                const magVal = Number(eq.magnitude || 0);
+                const color = getMagnitudeColor(magVal);
                 const isLargest = eq === maxEq;
                 const marker = new google.maps.Marker({
-                    position: { lat: eq.latitude, lng: eq.longitude },
+                    position: { lat: Number(eq.latitude), lng: Number(eq.longitude) },
                     map: map,
-                    icon: { path: google.maps.SymbolPath.CIRCLE, scale: Math.max(eq.magnitude * 2.5, 5), fillColor: color, fillOpacity: 0.85, strokeColor: '#ffffff', strokeWeight: isLargest ? 3 : 2 },
-                    title: 'Büyüklük ' + eq.magnitude + ' - ' + eq.location
+                    icon: {
+                        path: google.maps.SymbolPath.CIRCLE,
+                        scale: Math.max(magVal * 2.5, 5),
+                        fillColor: color,
+                        fillOpacity: 0.85,
+                        strokeColor: '#ffffff',
+                        strokeWeight: isLargest ? 3 : 2
+                    },
+                    title: 'Büyüklük ' + magVal.toFixed(1) + ' - ' + String(eq.location || '')
                 });
-                
+
                 const eqTime = new Date(eq.timestamp);
                 const infoWindow = new google.maps.InfoWindow({
                     content: `<div style="color: #0d1117; padding: 8px; min-width: 200px; font-family: sans-serif;">
-                                <h3 style="margin: 0 0 8px 0; color: ${color}; font-size: 16px; font-weight: bold; border-bottom: 2px solid #e5e7eb; padding-bottom: 4px;">M${eq.magnitude.toFixed(1)}</h3>
-                                <p style="margin: 4px 0; font-size: 13px; color: #4b5563;"><strong>📍 Konum:</strong> ${eq.location}</p>
-                                <p style="margin: 4px 0; font-size: 13px; color: #4b5563;"><strong>🕒 Zaman:</strong> ${eqTime.toLocaleString('tr-TR')}</p>
-                                <p style="margin: 4px 0; font-size: 13px; color: #4b5563;"><strong>📏 Derinlik:</strong> ${eq.depth} km</p>
+                                <h3 style="margin: 0 0 8px 0; color: ${color}; font-size: 16px; font-weight: bold; border-bottom: 2px solid #e5e7eb; padding-bottom: 4px;">M${magVal.toFixed(1)}</h3>
+                                <p style="margin: 4px 0; font-size: 13px; color: #334155;"><strong>📍 Konum:</strong> ${escapeHtml(eq.location || 'Bilinmiyor')}</p>
+                                <p style="margin: 4px 0; font-size: 13px; color: #334155;"><strong>🕒 Zaman:</strong> ${!isNaN(eqTime.getTime()) ? escapeHtml(eqTime.toLocaleString('tr-TR')) : '-'}</p>
+                                <p style="margin: 4px 0; font-size: 13px; color: #334155;"><strong>📏 Derinlik:</strong> ${escapeHtml(eq.depth)} km</p>
                               </div>`
                 });
-                
+
                 marker.addListener('click', function() {
                     if (currentActiveInfoWindow) currentActiveInfoWindow.close();
                     infoWindow.open(map, marker);
@@ -312,23 +393,22 @@
                 markers.push(marker);
             });
         }
-        
+
         function showHeatmap() {
             if (heatmap) { heatmap.setMap(null); }
             markers.forEach(marker => marker.setMap(null));
             markers = [];
-            
-            const minMag = parseFloat(document.getElementById('magFilter').value);
+
+            const minMag = parseFloat(document.getElementById('magFilter').value) || 0;
             let filtered = allEarthquakes.filter(eq => eq.magnitude >= minMag);
-            
+
             if (!isHistoricalMode) {
-                const hours = parseInt(document.getElementById('timeFilter').value);
+                const hours = parseInt(document.getElementById('timeFilter').value, 10) || 48;
                 const cutoff = new Date(Date.now() - hours * 60 * 60 * 1000);
                 filtered = filtered.filter(eq => new Date(eq.timestamp) >= cutoff);
             }
-            
-            const heatmapData = filtered.map(eq => new google.maps.LatLng(eq.latitude, eq.longitude));
-            
+
+            const heatmapData = filtered.map(eq => new google.maps.LatLng(Number(eq.latitude), Number(eq.longitude)));
             const gradient = [
                 'rgba(0, 255, 255, 0)', 'rgba(0, 255, 255, 1)', 'rgba(0, 191, 255, 1)', 'rgba(0, 127, 255, 1)',
                 'rgba(0, 63, 255, 1)', 'rgba(0, 0, 255, 1)', 'rgba(0, 0, 223, 1)', 'rgba(0, 0, 191, 1)',
@@ -344,64 +424,105 @@
             });
             heatmap.setMap(map);
         }
-        
+
+        function buildPersistenceBadge(anomaly) {
+            if (anomaly.alert_level === 'yellow') {
+                return { text: '📊 Yakın İzleme', cls: 'badge-watch' };
+            }
+            if (anomaly.persistence_confirmed) {
+                return { text: '✅ Kalıcılık Onaylı', cls: 'badge-persisted' };
+            }
+            return { text: '⏳ Onay Bekliyor', cls: 'badge-pending' };
+        }
+
+        function buildZmapPopupHtml(anomaly, clusterKey, headerLabel, ringColor) {
+            const nodeKey = escapeHtml(anomaly.grid_key || '-');
+            const badge = buildPersistenceBadge(anomaly);
+            const countVal = Number(anomaly.earthquake_count || 0);
+            const spanText = anomaly.window_days_span != null
+                ? `${Number(anomaly.window_days_span).toFixed(0)} gün`
+                : 'pencere';
+            const baseText = anomaly.baseline != null ? Number(anomaly.baseline).toFixed(2) : '-';
+            const mcText = anomaly.mc_fixed != null ? Number(anomaly.mc_fixed).toFixed(1) : '-';
+            const zText = anomaly.z_score != null ? Number(anomaly.z_score).toFixed(2) : '-';
+            const pDropPct = anomaly.p_drop != null ? (Number(anomaly.p_drop) * 100).toFixed(1) : '-';
+            const bPosVal = anomaly.b_positive != null ? Number(anomaly.b_positive).toFixed(2) : 'N/A';
+            const staiLabel = anomaly.stai_suspect
+                ? '⚠️ STAI Şüphesi'
+                : (anomaly.b_positive != null ? '✅ Teyitli' : 'Yetersiz fark');
+            const maxMagText = anomaly.max_magnitude != null ? Number(anomaly.max_magnitude).toFixed(1) : '0.0';
+
+            let fallbackNote = 'İstatistiksel b-değeri izleme gözlemi. Deprem tahmini değildir.';
+            if (anomaly.alert_level === 'red') {
+                fallbackNote = 'BELİRGİN b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem): Z ve Gamma eşiği aşılmış. Deprem tahmini değildir.';
+            } else if (anomaly.alert_level === 'orange') {
+                fallbackNote = 'ORTA DÜZEY b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem): Bölgede b-değeri zemin altında izleniyor. Deprem tahmini değildir.';
+            } else if (anomaly.alert_level === 'yellow') {
+                fallbackNote = 'YAKIN İZLEME (İstatistiksel Gözlem): Hafif negatif Z-skoru izleniyor.';
+            }
+
+            return `<div style="color: #0f172a; padding: 8px; font-family: sans-serif; max-width: 320px;">
+                        <h3 style="margin: 0; font-size:14px; color: #1e293b;">${escapeHtml(headerLabel)}</h3>
+                        <div>
+                            <span class="conf-badge badge-measured">0.25° ZMAP Düğümü (${nodeKey})</span>
+                            <span class="conf-badge ${badge.cls}">${badge.text}</span>
+                        </div>
+                        <hr style="margin:8px 0; border: 0; border-top: 1px solid #cbd5e1;">
+                        <b>📍 Bölge:</b> ${escapeHtml(anomaly.location || 'Bilinmiyor')}<br>
+                        <b>📊 Canlı b-Değeri:</b> ${escapeHtml(anomaly.description || 'Hesaplanamadı')} (N=${countVal}, ${escapeHtml(spanText)})<br>
+                        <b>📉 Zemin b / Sabit Mc:</b> ${escapeHtml(baseText)} / ${escapeHtml(mcText)}<br>
+                        <b>📐 Z-Skoru / Gamma P(b&lt;0.8·baz):</b> ${escapeHtml(zText)} / %${escapeHtml(pDropPct)}<br>
+                        <b>🧬 b-positive (STAI):</b> ${escapeHtml(bPosVal)} (${escapeHtml(staiLabel)})<br>
+                        <b>🔥 Max Büyüklük:</b> M${escapeHtml(maxMagText)}<br>
+                        <div style="margin-top: 10px; padding: 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 12px; color: #334155; line-height: 1.4;">${escapeHtml(anomaly.user_note || fallbackNote)}</div>
+                        <button type="button" onclick="interpretClusterWithAI('${escapeHtml(clusterKey)}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:7px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600; min-height: 32px;">🧠 Gemini 4 Hydrogen ile Sismotektonik Yorumla</button>
+                        <div id="ai_box_${escapeHtml(clusterKey)}" style="display:none; margin-top:8px; padding:8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; font-size:12px; color:#1e3a8a; line-height:1.4; white-space: pre-line;"></div>
+                    </div>`;
+        }
+
         function drawAnomalyZones() {
             anomalyCircles.forEach(circle => circle.setMap(null));
             anomalyCircles = [];
-            if (!anomalies || anomalies.length === 0) return;
-            
+            if (!map || !anomalies || anomalies.length === 0) return;
+
             anomalies.forEach((anomaly, idx) => {
-                const center = { lat: anomaly.latitude, lng: anomaly.longitude };
-                let ringColor = '#dc2626'; let strokeOp = 0.8; let weight = 3;
-                
-                // Güven durumuna göre çember içi saydamlık kontrolü
-                const isMeasured = anomaly.baseline_confidence === 'measured';
-                let fillOp = isMeasured ? 0.25 : 0.08; 
-                
-                let userNote = "";
+                const center = { lat: Number(anomaly.latitude), lng: Number(anomaly.longitude) };
+                let ringColor = '#dc2626';
+                let strokeOp = 0.85;
+                let weight = 3;
+                let fillOp = 0.22;
+
                 if (anomaly.alert_level === 'yellow') {
-                    ringColor = '#eab308'; strokeOp = 0.5; fillOp = isMeasured ? 0.1 : 0.03; weight = 1.5;
-                    userNote = "RAHATLAMA SÜRECİ: Sismik enerji olağan mikro depremlerle düzenli olarak boşalıyor. Anormal bir kilitlenme saptanmadı.";
+                    ringColor = '#eab308';
+                    strokeOp = 0.55;
+                    fillOp = 0.10;
+                    weight = 1.5;
                 } else if (anomaly.alert_level === 'orange') {
-                    ringColor = '#f97316'; strokeOp = 0.7; fillOp = isMeasured ? 0.15 : 0.05; weight = 2;
-                    userNote = "ORTA GERİLİM: Bölgede olağan dışı kümelenme ve stres birikimi gözlemleniyor. Rutin artçı dizilimi olabilir.";
-                } else {
-                    userNote = "KİLİTLENME VEYA DEŞARJ: Bölgede yüksek stres birikimi veya şiddetli bir artçı fırtınası yaşanıyor. Olası kilitlenme/tetiklenme açısından dikkatle izlenmeli.";
+                    ringColor = '#f97316';
+                    strokeOp = 0.75;
+                    fillOp = 0.16;
+                    weight = 2;
                 }
-                
-                const circle = new google.maps.Circle({ 
-                    strokeColor: ringColor, 
-                    strokeOpacity: strokeOp, 
-                    strokeWeight: weight, 
-                    fillColor: ringColor, 
-                    fillOpacity: fillOp, 
-                    map: map, 
-                    center: center, 
-                    radius: anomaly.radius_km * 1000, 
-                    clickable: true 
+
+                const circle = new google.maps.Circle({
+                    strokeColor: ringColor,
+                    strokeOpacity: strokeOp,
+                    strokeWeight: weight,
+                    fillColor: ringColor,
+                    fillOpacity: fillOp,
+                    map: map,
+                    center: center,
+                    radius: Number(anomaly.radius_km || 50) * 1000,
+                    clickable: true
                 });
-                
-                const confText = isMeasured ? "Öncü / Ölçülmüş Zemin" : "Varsayılan Zemin (Global)";
-                const confClass = isMeasured ? "badge-measured" : "badge-fallback";
-                const baselineVal = anomaly.baseline ? anomaly.baseline.toFixed(2) : "0.90";
+
                 const clusterKey = `live_${idx}`;
                 window._aiClusterRegistry[clusterKey] = anomaly;
 
                 const infoWindow = new google.maps.InfoWindow({
-                    content: `<div style="color: black; padding: 8px; font-family: sans-serif; max-width: 300px;">
-                                <strong style="font-size:14px; color: #1e293b;">🚨 Canlı Sistem Uyarısı</strong><br>
-                                <div class="conf-badge ${confClass}">${confText}</div>
-                                <hr style="margin:8px 0; border: 0; border-top: 1px solid #cbd5e1;">
-                                <b>📍 Bölge:</b> ${anomaly.location || "Bilinmiyor"}<br>
-                                <b>📊 b-Değeri:</b> ${anomaly.description || "Hesaplanamadı"}<br>
-                                <b>📉 Zemin Ortalaması:</b> ${baselineVal}<br>
-                                <b>📈 Mikro Deprem:</b> ${anomaly.earthquake_count || 0}<br>
-                                <div style="margin-top: 10px; padding: 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 12px; font-style: italic; color: #334155; line-height: 1.4;">${anomaly.user_note || userNote}</div>
-                                <button onclick="interpretClusterWithAI('${clusterKey}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:6px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600;">🧠 Gemini ile Sismotektonik Yorumla</button>
-                                <div id="ai_box_${clusterKey}" style="display:none; margin-top:8px; padding:8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; font-size:12px; color:#1e3a8a; line-height:1.4;"></div>
-                             </div>`
+                    content: buildZmapPopupHtml(anomaly, clusterKey, '📊 İstatistiksel ZMAP Gözlemi', ringColor)
                 });
-                
+
                 circle.addListener("click", () => {
                     if (currentActiveInfoWindow) currentActiveInfoWindow.close();
                     infoWindow.setPosition(center);
@@ -411,12 +532,13 @@
                 anomalyCircles.push(circle);
             });
         }
-        
+
         async function loadFaultLinesTurkey() {
             if (faultLinesTurkeyLoaded) return;
             const statusDiv = document.getElementById('labStatus');
             statusDiv.style.display = 'block';
-            statusDiv.innerText = 'Yüksek çözünürlüklü faylar işleniyor...';
+            statusDiv.style.color = '#fbbf24';
+            statusDiv.textContent = 'Yüksek çözünürlüklü faylar işleniyor...';
             try {
                 const response = await fetch('https://raw.githubusercontent.com/GEMScienceTools/gem-global-active-faults/master/geojson/gem_active_faults.geojson');
                 const data = await response.json();
@@ -425,21 +547,24 @@
                         let coords = f.geometry.coordinates[0];
                         if (f.geometry.type === 'MultiLineString') coords = coords[0][0];
                         else if (Array.isArray(coords[0])) coords = coords[0];
-                        const lng = coords[0]; const lat = coords[1];
+                        const lng = coords[0];
+                        const lat = coords[1];
                         return (lng >= 24.0 && lng <= 46.5 && lat >= 34.5 && lat <= 43.0);
-                    } catch(e) { return false; }
+                    } catch (e) {
+                        return false;
+                    }
                 });
                 windowFaultDataLayerTurkey = new google.maps.Data();
                 windowFaultDataLayerTurkey.addGeoJson({ type: "FeatureCollection", features: turkeyFeatures });
                 windowFaultDataLayerTurkey.setMap(map);
                 windowFaultDataLayerTurkey.setStyle({ strokeColor: '#f43f5e', strokeWeight: 2.2, strokeOpacity: 0.9, zIndex: 160 });
-                
+
                 windowFaultDataLayerTurkey.addListener('click', event => {
                     if (currentActiveInfoWindow) currentActiveInfoWindow.close();
-                    const name = event.feature.getProperty('name') || event.feature.getProperty('fault_name') || 'Aktif Fay Segmenti';
-                    const slip = event.feature.getProperty('slip_type') || 'Doğrultu Atımlı';
+                    const name = escapeHtml(event.feature.getProperty('name') || event.feature.getProperty('fault_name') || 'Aktif Fay Segmenti');
+                    const slip = escapeHtml(event.feature.getProperty('slip_type') || 'Doğrultu Atımlı');
                     const infoWindow = new google.maps.InfoWindow({
-                        content: `<div style="color: #0d1117; padding: 6px; font-family:sans-serif;"><strong>⚡ ${name}</strong><br><span style="font-size:11px; color:#6b7280;">Mekanizma: ${slip}</span></div>`,
+                        content: `<div style="color: #0d1117; padding: 6px; font-family:sans-serif;"><strong>⚡ ${name}</strong><br><span style="font-size:11px; color:#475569;">Mekanizma: ${slip}</span></div>`,
                         position: event.latLng
                     });
                     infoWindow.open(map);
@@ -447,13 +572,22 @@
                 });
                 faultLinesTurkeyLoaded = true;
                 statusDiv.style.display = 'none';
-            } catch (error) { console.error('Fay yükleme hatası:', error); }
+            } catch (error) {
+                console.error('Fay yükleme hatası:', error);
+                statusDiv.style.color = '#f87171';
+                statusDiv.textContent = 'Fay katmanı yüklenemedi.';
+            }
         }
 
         function toggleFaultsTurkey() {
+            if (!map) return;
             const show = document.getElementById('showFaultsTurkey').checked;
-            if (show) { loadFaultLinesTurkey(); if(windowFaultDataLayerTurkey) windowFaultDataLayerTurkey.setMap(map); } 
-            else { if(windowFaultDataLayerTurkey) windowFaultDataLayerTurkey.setMap(null); }
+            if (show) {
+                loadFaultLinesTurkey();
+                if (windowFaultDataLayerTurkey) windowFaultDataLayerTurkey.setMap(map);
+            } else if (windowFaultDataLayerTurkey) {
+                windowFaultDataLayerTurkey.setMap(null);
+            }
         }
 
         async function loadFaultLinesGlobal() {
@@ -466,13 +600,20 @@
                 window.faultDataLayerGlobal.setMap(map);
                 window.faultDataLayerGlobal.setStyle({ strokeColor: '#d4c5a9', strokeWeight: 1.1, strokeOpacity: 0.5, zIndex: 140, fillOpacity: 0 });
                 faultLinesGlobalLoaded = true;
-            } catch (error) { console.error('Global fay hatları yükleme hatası:', error); }
+            } catch (error) {
+                console.error('Global fay hatları yükleme hatası:', error);
+            }
         }
 
         function toggleFaultsGlobal() {
+            if (!map) return;
             const show = document.getElementById('showFaultsGlobal').checked;
-            if (show) { loadFaultLinesGlobal(); if(window.faultDataLayerGlobal) window.faultDataLayerGlobal.setMap(map); } 
-            else { if(window.faultDataLayerGlobal) window.faultDataLayerGlobal.setMap(null); }
+            if (show) {
+                loadFaultLinesGlobal();
+                if (window.faultDataLayerGlobal) window.faultDataLayerGlobal.setMap(map);
+            } else if (window.faultDataLayerGlobal) {
+                window.faultDataLayerGlobal.setMap(null);
+            }
         }
 
         async function loadTectonicPlates() {
@@ -485,25 +626,42 @@
                 window.tectonicPlatesLayer.setMap(map);
                 window.tectonicPlatesLayer.setStyle({ strokeColor: '#dc2626', strokeWeight: 2, strokeOpacity: 0.8, zIndex: 200 });
                 tectonicPlatesLoaded = true;
-            } catch (error) { console.error('Tektonik plaka yükleme hatası:', error); }
+            } catch (error) {
+                console.error('Tektonik plaka yükleme hatası:', error);
+            }
         }
 
         function togglePlates() {
+            if (!map) return;
             const show = document.getElementById('showPlates').checked;
-            if (show) { loadTectonicPlates(); if(window.tectonicPlatesLayer) window.tectonicPlatesLayer.setMap(map); } 
-            else { if(window.tectonicPlatesLayer) window.tectonicPlatesLayer.setMap(null); }
+            if (show) {
+                loadTectonicPlates();
+                if (window.tectonicPlatesLayer) window.tectonicPlatesLayer.setMap(map);
+            } else if (window.tectonicPlatesLayer) {
+                window.tectonicPlatesLayer.setMap(null);
+            }
         }
-        
-        function showAnomalyAlert(count) {
+
+        function showAnomalyAlert(count, list) {
             const alertBox = document.getElementById('sideAlert');
             if (count > 0) {
-                alertBox.innerHTML = `🚨 ${count} Bölgede Anomali Saptandı!`;
+                const hasElevated = Array.isArray(list) && list.some(a => a.alert_level === 'red' || a.alert_level === 'orange');
+                if (hasElevated) {
+                    alertBox.style.background = 'linear-gradient(135deg, #9a3412, #7c2d12)';
+                    alertBox.style.borderColor = '#f97316';
+                    alertBox.style.color = '#ffffff';
+                } else {
+                    alertBox.style.background = 'linear-gradient(135deg, #334155, #1e293b)';
+                    alertBox.style.borderColor = '#eab308';
+                    alertBox.style.color = '#fef08a';
+                }
+                alertBox.textContent = `📊 ${count} ZMAP Düğümünde İstatistiksel Gözlem`;
                 alertBox.style.display = 'block';
             } else {
                 alertBox.style.display = 'none';
             }
         }
-        
+
         function refreshData() {
             isHistoricalMode = false;
             document.getElementById('timeFilterGroup').style.display = 'flex';
@@ -512,20 +670,16 @@
             loadData();
         }
 
-        function parseTurkishChars(text) {
-            if (!text) return "";
-            return text
-                .replace(/Y/g, 'İ').replace(/\?/g, 'Ş').replace(/Ğ/g, 'Ğ')
-                .replace(/\?/g, 'Ğ').replace(/ª/g, 'Ş').replace(/O /g, 'Ö')
-                .replace(/Y/g, 'I').replace(/\?/g, 'ğ').replace(/\?/g, 'ş')
-                .replace(/i˜/g, 'İ').replace(/Â/g, '');
-        }
-
         function extractDateFromString(str) {
             if (!str) return null;
-            const match = str.match(/(\d{4})[-/](\d{2})[-/](\d{2})/);
-            if (match) {
-                const d = new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
+            const matchIso = str.match(/(\d{4})[-/](\d{2})[-/](\d{2})/);
+            if (matchIso) {
+                const d = new Date(parseInt(matchIso[1], 10), parseInt(matchIso[2], 10) - 1, parseInt(matchIso[3], 10));
+                if (!isNaN(d.getTime())) return d;
+            }
+            const matchTr = str.match(/(\d{2})[./](\d{2})[./](\d{4})/);
+            if (matchTr) {
+                const d = new Date(parseInt(matchTr[3], 10), parseInt(matchTr[2], 10) - 1, parseInt(matchTr[1], 10));
                 if (!isNaN(d.getTime())) return d;
             }
             return null;
@@ -534,13 +688,13 @@
         async function analyzeHistoricalData(event) {
             const file = event.target.files[0];
             if (!file) return;
-            
+
             const statusDiv = document.getElementById('labStatus');
             const rangeBox = document.getElementById('csvDateRange');
-            
+
             statusDiv.style.display = 'block';
             statusDiv.style.color = '#fbbf24';
-            statusDiv.innerText = 'Laboratuvar çalışıyor...';
+            statusDiv.textContent = 'Laboratuvar çalışıyor...';
             rangeBox.style.display = 'none';
 
             const reader = new FileReader();
@@ -550,42 +704,46 @@
                 let parsedEarthquakes = [];
                 let dates = [];
                 let maxMagInCsv = 0;
-                
-                const header = lines[0];
+
+                const header = lines[0] || '';
                 const separator = header.includes(';') ? ';' : ',';
                 const cols = header.split(separator).map(c => c.trim().toLowerCase());
-                
+
                 const latIdx = cols.findIndex(c => c.includes('lat') || c.includes('enlem'));
                 const lonIdx = cols.findIndex(c => c.includes('lon') || c.includes('boylam'));
                 const magIdx = cols.findIndex(c => c.includes('mag') || c.includes('büyüklük') || c.includes('buyukluk'));
                 const dateIdx = cols.findIndex(c => c.includes('date') || c.includes('time') || c.includes('tarih'));
                 const locIdx = cols.findIndex(c => c.includes('loc') || c.includes('yer') || c.includes('konum'));
 
-                for(let i = 1; i < lines.length; i++) {
+                for (let i = 1; i < lines.length; i++) {
                     if (lines[i].trim() === '') continue;
                     const row = lines[i].split(separator);
-                    
+
                     if (row.length > Math.max(latIdx, lonIdx, magIdx)) {
                         const lat = parseFloat(row[latIdx]);
                         const lon = parseFloat(row[lonIdx]);
                         const mag = parseFloat(row[magIdx]);
-                        
+
                         if (!isNaN(lat) && !isNaN(lon) && !isNaN(mag)) {
-                            let loc = "Tarihsel Sarsıntı";
+                            let loc = 'Tarihsel Sarsıntı';
                             if (locIdx !== -1 && row[locIdx]) {
-                                loc = parseTurkishChars(row[locIdx].replace(/["']/g, '').trim());
+                                loc = row[locIdx].replace(/["']/g, '').trim();
                             }
-                            
+
                             if (dateIdx !== -1 && row[dateIdx]) {
                                 const d = extractDateFromString(row[dateIdx]);
                                 if (d) dates.push(d);
                             }
-                            
+
                             if (mag > maxMagInCsv) maxMagInCsv = mag;
-                            
+
                             parsedEarthquakes.push({
-                                latitude: lat, longitude: lon, magnitude: mag,
-                                location: loc, timestamp: new Date(), depth: "Bilinmiyor"
+                                latitude: lat,
+                                longitude: lon,
+                                magnitude: mag,
+                                location: loc,
+                                timestamp: new Date(),
+                                depth: 'Bilinmiyor'
                             });
                         }
                     }
@@ -595,19 +753,19 @@
                     isHistoricalMode = true;
                     allEarthquakes = parsedEarthquakes;
                     document.getElementById('timeFilterGroup').style.display = 'none';
-                    
+
                     if (dates.length > 0) {
-                        dates.sort((a,b) => a - b);
+                        dates.sort((a, b) => a - b);
                         const minDate = dates[0].toLocaleDateString('tr-TR');
                         const maxDate = dates[dates.length - 1].toLocaleDateString('tr-TR');
-                        rangeBox.innerHTML = `📅 <strong>Kapsanan Dönem:</strong><br>${minDate} - ${maxDate}`;
+                        rangeBox.textContent = `📅 Kapsanan Dönem: ${minDate} - ${maxDate}`;
                         rangeBox.style.display = 'block';
                     }
-                    
+
                     document.getElementById('stat1').textContent = allEarthquakes.length;
                     document.getElementById('stat2').textContent = maxMagInCsv.toFixed(1);
-                    document.getElementById('stat4').textContent = "Laboratuvar CSV";
-                    
+                    document.getElementById('stat4').textContent = 'Laboratuvar CSV';
+
                     updateTopEarthquakes();
                     filterEarthquakes();
                 }
@@ -619,53 +777,65 @@
             try {
                 const response = await fetch('/api/analyze-history', { method: 'POST', body: formData });
                 const data = await response.json();
-                if (data.error) { statusDiv.style.color = '#ef4444'; statusDiv.innerText = 'Hata: ' + data.error; return; }
-                if (typeof anomalyCircles !== 'undefined') { anomalyCircles.forEach(circle => circle.setMap(null)); anomalyCircles = []; }
+                if (data.error) {
+                    statusDiv.style.color = '#ef4444';
+                    statusDiv.textContent = 'Hata: ' + data.error;
+                    return;
+                }
+                anomalyCircles.forEach(circle => circle.setMap(null));
+                anomalyCircles = [];
 
-                data.anomalies.forEach((anomaly, idx) => {
-                    const center = { lat: anomaly.latitude, lng: anomaly.longitude };
-                    let ringColor = '#dc2626'; let strokeOp = 0.8; let weight = 3;
-                    
-                    const histMeasured = anomaly.baseline_confidence === 'measured';
-                    let fillOp = histMeasured ? 0.25 : 0.08;
-                    
-                    if (anomaly.alert_level === 'yellow') { ringColor = '#eab308'; strokeOp = 0.5; fillOp = histMeasured ? 0.1 : 0.03; weight = 1.5; } 
-                    else if (anomaly.alert_level === 'orange') { ringColor = '#f97316'; strokeOp = 0.7; fillOp = histMeasured ? 0.15 : 0.05; weight = 2; }
+                (data.anomalies || []).forEach((anomaly, idx) => {
+                    const center = { lat: Number(anomaly.latitude), lng: Number(anomaly.longitude) };
+                    let ringColor = '#dc2626';
+                    let strokeOp = 0.85;
+                    let weight = 3;
+                    let fillOp = 0.22;
 
-                    const circle = new google.maps.Circle({ 
-                        strokeColor: ringColor, 
-                        strokeOpacity: strokeOp, 
-                        strokeWeight: weight, 
-                        fillColor: ringColor, 
-                        fillOpacity: fillOp, 
-                        map: map, 
-                        center: center, 
-                        radius: anomaly.radius_km * 1000, 
-                        clickable: true 
+                    if (anomaly.alert_level === 'yellow') {
+                        ringColor = '#eab308';
+                        strokeOp = 0.55;
+                        fillOp = 0.10;
+                        weight = 1.5;
+                    } else if (anomaly.alert_level === 'orange') {
+                        ringColor = '#f97316';
+                        strokeOp = 0.75;
+                        fillOp = 0.16;
+                        weight = 2;
+                    }
+
+                    const circle = new google.maps.Circle({
+                        strokeColor: ringColor,
+                        strokeOpacity: strokeOp,
+                        strokeWeight: weight,
+                        fillColor: ringColor,
+                        fillOpacity: fillOp,
+                        map: map,
+                        center: center,
+                        radius: Number(anomaly.radius_km || 50) * 1000,
+                        clickable: true
                     });
-                    
-                    const histConfText = histMeasured ? "Öncü / Ölçülmüş Zemin" : "Varsayılan Zemin (Global)";
-                    const histConfClass = histMeasured ? "badge-measured" : "badge-fallback";
-                    const histBaselineVal = anomaly.baseline ? anomaly.baseline.toFixed(2) : "0.90";
+
+                    const histBaselineVal = anomaly.baseline != null ? Number(anomaly.baseline).toFixed(2) : '-';
                     const histKey = `hist_${idx}`;
                     window._aiClusterRegistry[histKey] = anomaly;
 
                     const infoWindow = new google.maps.InfoWindow({
-                        content: `<div style="color: black; padding: 8px; font-family: sans-serif; max-width: 300px;">
-                                    <strong style="font-size:14px; color: #1e293b;">Tarihsel Analiz (${file.name})</strong><br>
-                                    <div class="conf-badge ${histConfClass}">${histConfText}</div>
+                        content: `<div style="color: #0f172a; padding: 8px; font-family: sans-serif; max-width: 310px;">
+                                    <h3 style="margin:0; font-size:14px; color: #1e293b;">Tarihsel Analiz (${escapeHtml(file.name)})</h3>
+                                    <span class="conf-badge badge-measured">0.5° Tarihsel Grid</span>
                                     <hr style="margin:8px 0; border: 0; border-top: 1px solid #cbd5e1;">
-                                    <b>📍 Bölge:</b> ${parseTurkishChars(anomaly.location)}<br>
-                                    <b>📊 b-Değeri:</b> ${anomaly.description}<br>
-                                    <b>📉 Zemin Ortalaması:</b> ${histBaselineVal}<br>
-                                    <b>🔥 Maksimum sarsıntı:</b> ${anomaly.max_magnitude ? anomaly.max_magnitude.toFixed(1) : "0.0"}<br>
-                                    <b>📈 Mikro Deprem:</b> ${anomaly.earthquake_count}<br>
-                                    <div style="margin-top: 10px; padding: 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 12px; font-style: italic; color: #334155; line-height: 1.4;">${anomaly.user_note}</div>
-                                    <button onclick="interpretClusterWithAI('${histKey}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:6px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600;">🧠 Gemini ile Sismotektonik Yorumla</button>
-                                    <div id="ai_box_${histKey}" style="display:none; margin-top:8px; padding:8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; font-size:12px; color:#1e3a8a; line-height:1.4;"></div>
+                                    <b>📍 Bölge:</b> ${escapeHtml(anomaly.location || 'Tarihsel Küme')}<br>
+                                    <b>📊 b-Değeri:</b> ${escapeHtml(anomaly.description || '-')}<br>
+                                    <b>📉 Zemin Ortalaması:</b> ${escapeHtml(histBaselineVal)}<br>
+                                    <b>🔥 Maksimum Sarsıntı:</b> M${escapeHtml(anomaly.max_magnitude != null ? Number(anomaly.max_magnitude).toFixed(1) : '0.0')}<br>
+                                    <b>📈 Mikro Deprem:</b> ${Number(anomaly.earthquake_count || 0)}<br>
+                                    <div style="margin-top: 10px; padding: 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 12px; color: #334155; line-height: 1.4;">${escapeHtml(anomaly.user_note || '')}</div>
+                                    <button type="button" onclick="interpretClusterWithAI('${escapeHtml(histKey)}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:7px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600; min-height: 32px;">🧠 Gemini 4 Hydrogen ile Sismotektonik Yorumla</button>
+                                    <div id="ai_box_${escapeHtml(histKey)}" style="display:none; margin-top:8px; padding:8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; font-size:12px; color:#1e3a8a; line-height:1.4; white-space: pre-line;"></div>
                                   </div>`
                     });
-                    
+
                     circle.addListener("click", () => {
                         if (currentActiveInfoWindow) currentActiveInfoWindow.close();
                         infoWindow.setPosition(center);
@@ -674,21 +844,24 @@
                     });
                     anomalyCircles.push(circle);
                 });
-                
+
                 document.getElementById('stat3').textContent = data.count;
-                showAnomalyAlert(data.count);
+                showAnomalyAlert(data.count, data.anomalies || []);
                 statusDiv.style.color = '#10b981';
-                statusDiv.innerText = `Analiz tamamlandı! ${data.count} riskli küme haritalandı.`;
-            } catch (err) { console.error('Fetch error:', err); }
+                statusDiv.textContent = `Analiz tamamlandı! ${data.count} dönem kümesi haritalandı.`;
+            } catch (err) {
+                console.error('Fetch error:', err);
+                statusDiv.style.color = '#ef4444';
+                statusDiv.textContent = 'CSV analiz isteği başarısız oldu.';
+            }
         }
 
-        window._aiClusterRegistry = window._aiClusterRegistry || {};
         async function interpretClusterWithAI(clusterKey) {
             const box = document.getElementById(`ai_box_${clusterKey}`);
             const payload = window._aiClusterRegistry[clusterKey];
             if (!box || !payload) return;
             box.style.display = 'block';
-            box.textContent = '⏳ Gemini sismotektonik analiz hazırlanıyor...';
+            box.textContent = '⏳ Gemini 4 Hydrogen sismotektonik analiz hazırlanıyor...';
             try {
                 const resp = await fetch('/api/ai-interpret', {
                     method: 'POST',
@@ -706,6 +879,7 @@
         window.gm_authFailure = function() {
             const notice = document.getElementById('mapFallbackNotice');
             if (notice) notice.style.display = 'block';
+            loadData();
         };
         (function() {
             const mapsKey = "{{GOOGLE_MAPS_API_KEY}}";

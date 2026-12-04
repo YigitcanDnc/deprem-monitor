@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """
-Sismik Radar API - Faz 1 (Sabit 0.25° ZMAP Düğüm & Tek Yetkili AFAD SQLite Mimarisi)
+Sismik Radar API - Faz 2 Kalibreli (Uhrhammer 1986 + Sabit 0.25° ZMAP Bilgi Paneli)
 - Tek yetkili katalog: AFAD (arşiv + AFAD apiv2 son 72 saat olay ID bazlı revizyon/upsert)
 - Türkiye poligon maskesi + sığ kabuk (<= 40 km) + yapay patlatma filtresi
-- 400 günlük geçmiş üzerinde vektörize Gardner-Knopoff (1974) asimetrik artçı temizleme
-- Sabit 0.25° düğümler, düğüm başına Wiemer & Wyss GFT (%95)+0.1 sabit Mc, sabit N_live=100 olay
+- 400 günlük geçmiş üzerinde vektörize Uhrhammer (1986) asimetrik artçı temizleme
+- Sabit 0.25° düğümler, düğüm başına Wiemer & Wyss GFT (%95)+0.1 sabit Mc, sabit N_live=60 / 180 gün
 - Aki-Utsu b-değeri + van der Elst (2021) b-positive STAI çapraz kontrolü + Gamma sonsal & Z-skoru
-- Yeni olay bazlı kalıcılık filtresi (min 25 yeni olay veya >= 48 saat) + Gemini 4 Hydrogen yorumu
+- Yeni olay bazlı kalıcılık filtresi (min 15 yeni olay veya >= 48 saat) + nötr Telegram gözlem notu + Gemini 4 Hydrogen
 """
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -19,7 +19,7 @@ import threading
 import time
 
 from dotenv import load_dotenv
-from fastapi import Body, FastAPI, File, UploadFile
+from fastapi import Body, FastAPI, File, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -50,11 +50,11 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip() or "gemini
 USGS_WEEK_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_week.geojson"
 
 SCAN_INTERVAL_SECONDS = 300
-ALERT_COOLDOWN_SECONDS = 43200
+ALERT_COOLDOWN_SECONDS = 259200
 CACHE_TTL_SECONDS = 60
 ANOMALY_CACHE_TTL_SECONDS = 300
 DECLUSTER_LOOKBACK_DAYS = 400
-PERSISTENCE_MIN_NEW_EVENTS = 25
+PERSISTENCE_MIN_NEW_EVENTS = 15
 PERSISTENCE_MIN_HOURS = 48.0
 
 
@@ -148,28 +148,30 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
 
     system_instruction = (
         "Sen Türkiye sismotektoniği ve istatistiksel deprem fiziği (Gutenberg-Richter b-değeri, "
-        "Gardner-Knopoff artçı temizleme, ZMAP sabit-N düğüm analizi, b-positive STAI kontrolü) konusunda uzman bir "
-        "sismoloji ve inşaat mühendisliği asistanısın. Yanıtın kesinlikle Türkçe, net, bilimsel ve iki bölümden oluşsun:\n"
+        "Uhrhammer 1986 artçı temizleme, ZMAP sabit 0.25° düğüm analizi N_live=60 / 180 gün, "
+        "b-positive STAI kontrolü) konusunda uzman bir sismoloji ve inşaat mühendisliği asistanısın. "
+        "Yanıtın kesinlikle Türkçe, net, bilimsel ve iki bölümden oluşsun:\n"
         "1) İlk paragrafta 2-3 cümleyle verilen koordinat ve bölgeye göre muhtemel aktif fay kuşağını "
         "(KAFZ, DAFZ, Ege Graben Sistemi, Helenik/Kıbrıs Yayı vb.), güncel b-değerinin zemin ortalamasına ve "
         "Z-skoruna/Gamma olasılığına göre anlamlılığını, b-positive STAI teyidini ve maksimum büyüklüğü yorumla.\n"
-        "2) Son satırda mutlaka yeni satırla 'Özet Değerlendirme:' başlığını kullan ve mevcut stres/risk "
-        "izleme düzeyine göre şu üç etiketten tam olarak birini seç: 'Düşük / Rutin Takip', "
-        "'Orta Düzey Gerilim — Yakın İzleme' veya 'Yüksek Stres Birikimi — Kritik Takip'. Seçilen etiketin "
-        "ardından kullanıcıya pratik tehlike/izleme durumunu sade, net tek bir cümleyle özetle "
-        "(ör. 'Özet Değerlendirme: Orta Düzey Gerilim — Yakın İzleme — ...'). Bu analizin kesin bir "
-        "deprem tahmini olmadığını, yalnızca istatistiksel stres/deşarj izlemesi olduğunu açıkça hissettir."
+        "2) Son satırda mutlaka yeni satırla 'Özet Değerlendirme:' başlığını kullan ve mevcut istatistiksel "
+        "izleme düzeyine göre şu üç nötr etiketten tam olarak birini seç: 'Düşük / Rutin İzleme', "
+        "'Orta Düzey Negatif Sapma — Yakın İzleme' veya 'Belirgin b-Değeri Düşüşü — Deneysel İzleme'. "
+        "Seçilen etiketin ardından kullanıcıya pratik izleme durumunu sade, net tek bir cümleyle özetle "
+        "(ör. 'Özet Değerlendirme: Orta Düzey Negatif Sapma — Yakın İzleme — ...'). Bu analizin kesin bir "
+        "deprem tahmini veya ön-uyarı olmadığını, yalnızca istatistiksel stres/deşarj izlemesi olduğunu açıkça belirt."
     )
     prompt = (
         f"Bölge: {anom.get('location', 'Bilinmiyor')}\n"
         f"ZMAP Düğümü: {anom.get('grid_key', '-')} | Merkez: {anom.get('latitude', '-')}, {anom.get('longitude', '-')} "
         f"(Yarıçap: {anom.get('radius_km', '-')} km)\n"
-        f"Alarm Seviyesi: {anom.get('alert_level', '-')} | Kalıcılık Onaylı: {anom.get('persistence_confirmed', False)}\n"
+        f"İzleme Seviyesi: {anom.get('alert_level', '-')} | Kalıcılık Onaylı: {anom.get('persistence_confirmed', False)}\n"
         f"Güncel b-Değeri: {anom.get('description', '-')} | Zemin b-Değeri: {anom.get('baseline', '-')} | "
         f"Sabit Mc: {anom.get('mc_fixed', '-')}\n"
         f"Z-Skoru: {anom.get('z_score', '-')} | Gamma P(b < 0.8*baz): {anom.get('p_drop', '-')} | "
         f"b-positive: {anom.get('b_positive', '-')} | STAI Şüphesi: {anom.get('stai_suspect', False)}\n"
-        f"Örneklem (N_live): {anom.get('earthquake_count', 0)} | Maksimum Büyüklük: M{anom.get('max_magnitude', 0)}\n"
+        f"Örneklem (N_live): {anom.get('earthquake_count', 0)} ({anom.get('window_days_span', '-')} gün) | "
+        f"Maksimum Büyüklük: M{anom.get('max_magnitude', 0)}\n"
         f"Sistem Notu: {anom.get('user_note', '')}"
     )
 
@@ -254,7 +256,7 @@ def fetch_live_data(force: bool = False) -> None:
 
 
 async def background_radar_scan() -> None:
-    print("Telegram nöbetçisi (Faz 1 Sabit ZMAP + Kalıcılık) başlatıldı. 5 dakikada bir tarama yapacak.")
+    print("Telegram nöbetçisi (Faz 2 Kalibreli ZMAP Bilgi Paneli) başlatıldı. 5 dakikada bir tarama yapacak.")
     await asyncio.sleep(2)
     first_pass = True
 
@@ -275,26 +277,33 @@ async def background_radar_scan() -> None:
 
                     if not last_alert or (now_utc - last_alert).total_seconds() > ALERT_COOLDOWN_SECONDS:
                         header = (
-                            "🔴 YÜKSEK b-DEĞERİ ANOMALİSİ (Deneysel ZMAP)"
+                            "📊 İSTATİSTİKSEL b-DEĞERİ GÖZLEM NOTU (Belirgin Düşüş — Deneysel ZMAP)"
                             if anom["alert_level"] == "red"
-                            else "⚠️ ORTA b-DEĞERİ ANOMALİSİ (Deneysel ZMAP)"
+                            else "📊 İSTATİSTİKSEL b-DEĞERİ GÖZLEM NOTU (Orta Düzey Düşüş — Deneysel ZMAP)"
                         )
                         b_pos_str = f"{anom['b_positive']:.2f}" if anom.get("b_positive") is not None else "N/A"
                         stai_tag = "⚠️ STAI şüphesi" if anom.get("stai_suspect") else "✅ Teyitli"
-                        msg = f"{header}\n\n📍 <b>Bölge:</b> {anom['location']} (Düğüm {grid_key})\n"
-                        msg += f"📊 <b>Canlı b-Değeri:</b> {anom['description']} (Zemin: {anom['baseline']}, Mc: {anom.get('mc_fixed', '-')})\n"
-                        msg += f"📉 <b>Z-Skoru / Gamma P:</b> {anom.get('z_score', 0):.2f} / %{anom.get('p_drop', 0)*100:.1f}\n"
+                        span_val = anom.get("window_days_span", "-")
+                        msg = f"{header}\n\n📍 <b>Bölge &amp; Düğüm:</b> {html.escape(str(anom['location']))} (Düğüm {grid_key})\n"
+                        msg += f"📊 <b>Canlı b-Değeri:</b> {anom['description']} (N={anom['earthquake_count']}, {span_val} gün)\n"
+                        msg += f"📉 <b>Zemin b / Sabit Mc:</b> {anom['baseline']} / {anom.get('mc_fixed', '-')}\n"
+                        msg += f"📐 <b>Z-Skoru / Gamma P:</b> {anom.get('z_score', 0):.2f} / %{anom.get('p_drop', 0)*100:.1f}\n"
                         msg += f"🧬 <b>b-positive:</b> {b_pos_str} ({stai_tag})\n"
                         msg += (
                             f"⏱️ <b>Kalıcılık:</b> +{anom.get('new_events_since_trigger', 0)} yeni olay / "
                             f"{anom.get('hours_persisted', 0):.1f} saat\n"
                         )
                         msg += f"🔥 <b>Max Büyüklük (N={anom['earthquake_count']}):</b> M{anom['max_magnitude']}\n\n"
-                        msg += f"📝 <b>Not:</b> {anom['user_note']}"
+                        msg += f"📝 <b>Not:</b> {html.escape(str(anom['user_note']))}"
 
                         ai_text = await asyncio.to_thread(generate_seismic_ai_commentary, anom)
                         if ai_text:
                             msg += f"\n\n🧠 <b>Gemini Sismotektonik Yorum:</b> {html.escape(ai_text)}"
+
+                        msg += (
+                            "\n\nℹ️ <i>Bilgi Notu: Bu mesaj deprem tahmini veya ön-uyarı değildir; "
+                            "Faz 2 Molchan doğrulamasına göre yalnızca istatistiksel stres/deşarj izleme gözlemidir.</i>"
+                        )
 
                         if await asyncio.to_thread(send_telegram_alert, msg):
                             alerted_grids[grid_key] = now_utc
@@ -352,6 +361,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
+    return response
+
 if os.path.exists("frontend"):
     app.mount("/frontend", StaticFiles(directory="frontend"), name="frontend")
 
@@ -375,7 +394,9 @@ def health_check():
     return {
         "status": "healthy",
         "service": "sismik-radar",
-        "engine_version": "faz1-zmap-025",
+        "engine_version": "faz2-zmap-025-uhrhammer",
+        "monitoring_mode": "info-panel-neutral",
+        "decluster_method": "uhrhammer-1986",
         "catalog_source": "AFAD",
         "uptime_seconds": round(time.monotonic() - START_TIME_MONOTONIC, 1),
         "cached_earthquakes": db_stats["total_events"],
@@ -383,6 +404,9 @@ def health_check():
         "active_nodes_025": len(baseline_nodes_025),
         "baseline_grids": len(baseline_nodes_025) or len(baseline_b_values),
         "n_live": seismic_engine.DEFAULT_N_LIVE,
+        "max_window_days": seismic_engine.DEFAULT_MAX_WINDOW_DAYS,
+        "alert_cooldown_hours": ALERT_COOLDOWN_SECONDS // 3600,
+        "persistence_min_new_events": PERSISTENCE_MIN_NEW_EVENTS,
         "radius_km": seismic_engine.DEFAULT_RADIUS_KM,
         "evaluated_nodes_live": _anomalies_cache["payload"].get("evaluated_nodes", 0),
         "polygon_filter": True,
@@ -622,13 +646,13 @@ async def analyze_history(file: UploadFile = File(...)):
 
                 if dev > 0.2:
                     alert_level = "red"
-                    user_note = f"YÜKSEK b-DEĞERİ DÜŞÜŞÜ (Deneysel, Grid: {g_key}): Tarihsel dönem b-değeri zemin altında. (b={b_val:.2f}, Zemin: {b_baseline:.2f})"
+                    user_note = f"BELİRGİN b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem, Grid: {g_key}): Tarihsel dönem b-değeri zemin altında (b={b_val:.2f}, Zemin: {b_baseline:.2f}). Deprem tahmini değildir."
                 elif dev > 0.1:
                     alert_level = "orange"
-                    user_note = f"ORTA DÜZEY b-DEĞERİ DÜŞÜŞÜ (Deneysel, Grid: {g_key}): Geçmişte b-değeri zemin altına inmiş. (b={b_val:.2f}, Zemin: {b_baseline:.2f})"
+                    user_note = f"ORTA DÜZEY b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem, Grid: {g_key}): Geçmişte b-değeri zemin altına inmiş (b={b_val:.2f}, Zemin: {b_baseline:.2f}). Deprem tahmini değildir."
                 else:
                     alert_level = "yellow"
-                    user_note = f"OLAĞAN SEYİR (Grid: {g_key}): Enerji çıkışı bölge zemininde seyretmiş. (b={b_val:.2f}, Zemin: {b_baseline:.2f})"
+                    user_note = f"OLAĞAN SEYİR (Grid: {g_key}): Enerji çıkışı bölge zemininde seyretmiş (b={b_val:.2f}, Zemin: {b_baseline:.2f})."
 
                 loc_name = str(group.iloc[0][loc_col]) if loc_col else "Tarihsel Küme"
 

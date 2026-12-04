@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-Sismik Radar - Faz 1 İstatistiksel Deprem Fiziği Motoru (Sabit ZMAP Düğüm Mimarisi)
-- Tek boru hattı: poligon + derinlik (<= 40 km) + vektörize Gardner-Knopoff (1974) asimetrik temizleme
+Sismik Radar - Faz 2 Kalibreli İstatistiksel Deprem Fiziği Motoru (Sabit ZMAP Düğüm Mimarisi)
+- Tek boru hattı: poligon + derinlik (<= 40 km) + vektörize Uhrhammer (1986) asimetrik temizleme
 - Sabit 0.25° Türkiye düğümleri ve düğüm başına Wiemer & Wyss (2000) GFT (%95) sabit Mc + 0.1 güvenlik payı
-- Sabit N_live = 100 olay penceresi (yetersiz olayda veya b_baseline yoksa analiz dışı)
+- Sabit N_live = 60 olay / 180 gün penceresi (yetersiz olayda veya b_baseline yoksa analiz dışı)
 - Aki-Utsu b-değeri + van der Elst (2021) b-positive STAI çapraz kontrolü
 - Örneklem ve doğal varyans hatalı Z-skoru + Gamma(n, sum_excess) sonsal olasılık testi + 50 km pik tekilleştirme
 """
@@ -21,8 +21,8 @@ import catalog_db
 
 EARTH_RADIUS_KM = 6371.0
 DEFAULT_RADIUS_KM = 50.0
-DEFAULT_N_LIVE = 100
-DEFAULT_MAX_WINDOW_DAYS = 60
+DEFAULT_N_LIVE = 60
+DEFAULT_MAX_WINDOW_DAYS = 180
 DEFAULT_MIN_LONG_EVENTS = 150
 DEFAULT_SHRINKAGE_N0 = 50
 
@@ -34,7 +34,7 @@ def decluster_dataframe(
     lon_col: str = "longitude",
     time_col: str = "ParsedDate",
 ) -> pd.DataFrame:
-    """Artçı depremleri Gardner-Knopoff (1974) algoritmasıyla ASİMETRİK (Forward-Only) temizler."""
+    """Artçı depremleri Uhrhammer (1986) pencere algoritmasıyla ASİMETRİK (Forward-Only) temizler."""
     if df.empty:
         return df
 
@@ -53,8 +53,8 @@ def decluster_dataframe(
     lons_rad = np.radians(df[lon_col].to_numpy(dtype=np.float64))
 
     is_main = np.ones(n, dtype=bool)
-    r_windows = 10.0 ** (0.1254 * mags + 0.2268)
-    t_days_arr = np.where(mags < 6.5, 10.0 ** (0.5555 * mags - 1.1), 10.0 ** (0.032 * mags + 2.3))
+    r_windows = np.exp(-1.024 + 0.804 * mags)
+    t_days_arr = np.exp(-2.87 + 1.235 * mags)
     t_sec_arr = t_days_arr * 86400.0
 
     for i in range(n):
@@ -327,9 +327,9 @@ def evaluate_live_nodes(
     now_utc: Optional[datetime] = None,
 ) -> dict:
     """
-    Faz 1 canlı ZMAP değerlendirmesi:
-    1) 400 günlük geçmiş üzerinde tek seferlik Gardner-Knopoff declustering
-    2) Son max_window_days (60 gün) içinde sabit N_live=100 olay şartı
+    Faz 2 kalibreli canlı ZMAP değerlendirmesi:
+    1) 400 günlük geçmiş üzerinde tek seferlik Uhrhammer (1986) asimetrik declustering
+    2) Son max_window_days (180 gün) içinde sabit N_live=60 olay şartı
     3) Sabit düğüm Mc, hata yayılımlı Z-skoru, Gamma sonsal olasılığı ve b-positive STAI kontrolü
     4) 50 km içi çakışan düğümlerde pik tekilleştirme
     """
@@ -389,7 +389,12 @@ def evaluate_live_nodes(
             continue
 
         # b-positive tüm komşuluk zaman serisi üzerinde hesaplanır (daha geniş eşik hassasiyeti)
-        b_pos, sigma_b_pos, _ = calculate_b_positive(mags_all[idx_chron[-max(n_live, 120):]], dm_min=0.2, min_diffs=25)
+        b_pos, sigma_b_pos, _ = calculate_b_positive(mags_all[idx_chron[-max(n_live, 100):]], dm_min=0.2, min_diffs=25)
+        window_days_span = round(
+            (eval_df.iloc[int(sub_idx[-1])]["ParsedDate"] - eval_df.iloc[int(sub_idx[0])]["ParsedDate"]).total_seconds()
+            / 86400.0,
+            1,
+        )
 
         b_baz = float(meta["b_baseline"])
         sigma_baz = float(meta["sigma_baseline"])
@@ -423,20 +428,22 @@ def evaluate_live_nodes(
         stai_note = " [STAI uyarısı: b-positive düşüşü teyit etmiyor]" if stai_suspect else ""
         if alert_level == "red":
             user_note = (
-                f"YÜKSEK b-DEĞERİ DÜŞÜŞÜ (Deneysel ZMAP, Düğüm: {node_key}): "
+                f"BELİRGİN b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem — Düğüm: {node_key}): "
                 f"Z={z_score:.2f}, Gamma P={p_drop*100:.1f}% "
-                f"(Canlı b={b_live:.2f} ±{sigma_live:.2f}, Zemin b={b_baz:.2f}, Mc={mc_fixed:.1f}){stai_note}"
+                f"(Canlı b={b_live:.2f} ±{sigma_live:.2f}, Zemin b={b_baz:.2f}, Mc={mc_fixed:.1f}, "
+                f"N={n_v} / {window_days_span:.0f}g){stai_note}. Deprem tahmini değildir."
             )
         elif alert_level == "orange":
             user_note = (
-                f"ORTA DÜZEY b-DEĞERİ DÜŞÜŞÜ (Deneysel ZMAP, Düğüm: {node_key}): "
+                f"ORTA DÜZEY b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem — Düğüm: {node_key}): "
                 f"Z={z_score:.2f}, Gamma P={p_drop*100:.1f}% "
-                f"(Canlı b={b_live:.2f} ±{sigma_live:.2f}, Zemin b={b_baz:.2f}, Mc={mc_fixed:.1f}){stai_note}"
+                f"(Canlı b={b_live:.2f} ±{sigma_live:.2f}, Zemin b={b_baz:.2f}, Mc={mc_fixed:.1f}, "
+                f"N={n_v} / {window_days_span:.0f}g){stai_note}. Deprem tahmini değildir."
             )
         else:
             user_note = (
-                f"YAKIN İZLEME (Düğüm: {node_key}): Hafif negatif Z-skoru "
-                f"(Z={z_score:.2f}, b={b_live:.2f}, Zemin={b_baz:.2f}, Mc={mc_fixed:.1f})."
+                f"YAKIN İZLEME (İstatistiksel Gözlem — Düğüm: {node_key}): Hafif negatif Z-skoru "
+                f"(Z={z_score:.2f}, b={b_live:.2f}, Zemin={b_baz:.2f}, Mc={mc_fixed:.1f}, N={n_v} / {window_days_span:.0f}g)."
             )
 
         nearest_pos = int(np.argmin(dists[i]))
@@ -449,6 +456,7 @@ def evaluate_live_nodes(
             "alert_level": alert_level,
             "description": f"{b_live:.2f} ±{sigma_live:.2f}",
             "earthquake_count": int(n_v),
+            "window_days_span": window_days_span,
             "max_magnitude": float(np.max(sub_mags)),
             "user_note": user_note,
             "location": loc_name,
