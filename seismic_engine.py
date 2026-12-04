@@ -342,10 +342,11 @@ def evaluate_live_nodes(
         df["ParsedDate"] = pd.to_datetime(df[time_col])
 
     df = decluster_dataframe(df, "magnitude", "latitude", "longitude", "ParsedDate")
+    df_sorted = df.sort_values("ParsedDate", ascending=True).reset_index(drop=True)
 
     ref_utc = now_utc or datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None)
     eval_cutoff = ref_utc - timedelta(days=max_window_days)
-    eval_df = df[df["ParsedDate"] >= eval_cutoff].sort_values("ParsedDate", ascending=True).reset_index(drop=True)
+    eval_df = df_sorted[df_sorted["ParsedDate"] >= eval_cutoff].reset_index(drop=True)
 
     if len(eval_df) < n_live:
         return {"count": 0, "anomalies": [], "evaluated_nodes": 0}
@@ -480,6 +481,58 @@ def evaluate_live_nodes(
         if any(_haversine_km(cand["latitude"], cand["longitude"], s["latitude"], s["longitude"]) <= radius_km for s in selected):
             continue
         selected.append(cand)
+
+    if selected:
+        all_coords_rad = np.radians(df_sorted[["latitude", "longitude"]].to_numpy(dtype=np.float64))
+        all_mags = df_sorted["magnitude"].to_numpy(dtype=np.float64)
+        all_mags_r = np.round(all_mags, 1)
+        all_dates = [
+            pd.Timestamp(ts).tz_convert(catalog_db.UTC_TZ).tz_localize(None).to_pydatetime()
+            if pd.Timestamp(ts).tzinfo is not None
+            else pd.Timestamp(ts).to_pydatetime()
+            for ts in df_sorted["ParsedDate"]
+        ]
+        all_tree = BallTree(all_coords_rad, metric="haversine")
+        sel_coords_rad = np.radians(
+            np.array([(float(c["latitude"]), float(c["longitude"])) for c in selected], dtype=np.float64)
+        )
+        sel_nbrs = all_tree.query_radius(sel_coords_rad, r=radius_km / EARTH_RADIUS_KM, sort_results=False)
+
+        for idx_sel, cand in enumerate(selected):
+            meta = node_baselines[cand["grid_key"]]
+            mc_fixed = float(meta["mc"])
+            b_baz = float(meta["b_baseline"])
+            sigma_baz = float(meta["sigma_baseline"])
+            sigma_nat = float(meta["sigma_natural"])
+            beta_thresh = 0.8 * b_baz * math.log(10.0)
+
+            idx_400 = np.sort(sel_nbrs[idx_sel])
+            idx_mc_400 = idx_400[all_mags_r[idx_400] >= mc_fixed - 1e-9]
+
+            onset_utc = ref_utc
+            if len(idx_mc_400) >= n_live:
+                onset_utc = all_dates[int(idx_mc_400[-1])]
+                for end_pos in range(len(idx_mc_400), n_live - 1, -1):
+                    sub = idx_mc_400[end_pos - n_live : end_pos]
+                    t_start = all_dates[int(sub[0])]
+                    t_end = all_dates[int(sub[-1])]
+                    span_days = (t_end - t_start).total_seconds() / 86400.0
+                    if span_days > max_window_days:
+                        break
+                    b_w, sig_w, nv_w, sum_exc_w = calculate_b_aki_utsu(all_mags[sub], mc_fixed)
+                    if b_w is None or sig_w is None or sum_exc_w <= 0.0:
+                        break
+                    z_w = (b_w - b_baz) / max(math.sqrt(sig_w ** 2 + sigma_baz ** 2 + sigma_nat ** 2), 1e-6)
+                    p_w = float(gamma_dist.cdf(beta_thresh, a=nv_w, scale=1.0 / sum_exc_w))
+                    if z_w <= -0.5 or p_w >= 0.90:
+                        onset_utc = t_end
+                    else:
+                        break
+
+            onset_tr = onset_utc.replace(tzinfo=catalog_db.UTC_TZ).astimezone(catalog_db.TR_TZ)
+            cand["observed_since_utc"] = onset_utc.strftime("%Y-%m-%dT%H:%M:%S")
+            cand["observed_since_tr"] = onset_tr.strftime("%d.%m.%Y %H:%M")
+            cand["observed_days"] = round(max(0.0, (ref_utc - onset_utc).total_seconds() / 86400.0), 1)
 
     return {
         "count": len(selected),

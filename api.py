@@ -73,6 +73,18 @@ _data_lock = threading.Lock()
 _anomalies_lock = threading.Lock()
 _ai_cache_lock = threading.Lock()
 _ai_cache: dict[tuple, str] = {}
+_genai_client_lock = threading.Lock()
+_genai_client: genai.Client | None = None
+_genai_client_key: str = ""
+
+
+def _get_genai_client(api_key: str) -> genai.Client:
+    global _genai_client, _genai_client_key
+    with _genai_client_lock:
+        if _genai_client is None or _genai_client_key != api_key:
+            _genai_client = genai.Client(api_key=api_key)
+            _genai_client_key = api_key
+        return _genai_client
 
 _last_fetch_monotonic: float = 0.0
 _last_usgs_diag_monotonic: float = 0.0
@@ -136,11 +148,13 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
     model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-4-hydrogen"
 
     cache_key = (
+        "v2_short",
         str(anom.get("grid_key", "")),
         str(anom.get("description", "")),
         str(anom.get("z_score", "")),
         str(anom.get("alert_level", "")),
         bool(anom.get("persistence_confirmed", False)),
+        str(anom.get("observed_since_tr", "")),
     )
     with _ai_cache_lock:
         if cache_key in _ai_cache:
@@ -148,23 +162,21 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
 
     system_instruction = (
         "Sen Türkiye sismotektoniği ve istatistiksel deprem fiziği (Gutenberg-Richter b-değeri, "
-        "Uhrhammer 1986 artçı temizleme, ZMAP sabit 0.25° düğüm analizi N_live=60 / 180 gün, "
-        "b-positive STAI kontrolü) konusunda uzman bir sismoloji ve inşaat mühendisliği asistanısın. "
-        "Yanıtın kesinlikle Türkçe, net, bilimsel ve iki bölümden oluşsun:\n"
-        "1) İlk paragrafta 2-3 cümleyle verilen koordinat ve bölgeye göre muhtemel aktif fay kuşağını "
-        "(KAFZ, DAFZ, Ege Graben Sistemi, Helenik/Kıbrıs Yayı vb.), güncel b-değerinin zemin ortalamasına ve "
-        "Z-skoruna/Gamma olasılığına göre anlamlılığını, b-positive STAI teyidini ve maksimum büyüklüğü yorumla.\n"
-        "2) Son satırda mutlaka yeni satırla 'Özet Değerlendirme:' başlığını kullan ve mevcut istatistiksel "
-        "izleme düzeyine göre şu üç nötr etiketten tam olarak birini seç: 'Düşük / Rutin İzleme', "
-        "'Orta Düzey Negatif Sapma — Yakın İzleme' veya 'Belirgin b-Değeri Düşüşü — Deneysel İzleme'. "
-        "Seçilen etiketin ardından kullanıcıya pratik izleme durumunu sade, net tek bir cümleyle özetle "
-        "(ör. 'Özet Değerlendirme: Orta Düzey Negatif Sapma — Yakın İzleme — ...'). Bu analizin kesin bir "
-        "deprem tahmini veya ön-uyarı olmadığını, yalnızca istatistiksel stres/deşarj izlemesi olduğunu açıkça belirt."
+        "Uhrhammer 1986 artçı temizleme, ZMAP 0.25° N=60 / 180g, b-positive STAI kontrolü) konusunda "
+        "uzman bir asistansın. Yanıtın kesinlikle Türkçe, kısa, sade ve tam olarak iki bölümden oluşsun:\n"
+        "1) İlk satırda mutlaka 'Özet:' başlığıyla şu üç seviyeden tam olarak birini seç ve durumu net, "
+        "anlaşılır tek bir cümleyle özetle: 'Özet: Rutin İzleme — ...', "
+        "'Özet: Yakın İzleme (Orta Sapma) — ...' veya 'Özet: Belirgin b-Değeri Düşüşü — ...'.\n"
+        "2) Yeni satırda en fazla 2 kısa ve net cümleyle bölgedeki aktif fay kuşağını, güncel b-değeri/Z-skoru/STAI "
+        "teyidini ve gözlem süresini özetle.\n"
+        "ÖNEMLİ: Yanıtın sonuna veya içine 'bu analiz kesin bir deprem tahmini veya ön-uyarı değildir' benzeri "
+        "uyarı/feragat cümlesi KESİNLİKLE ekleme."
     )
     prompt = (
         f"Bölge: {anom.get('location', 'Bilinmiyor')}\n"
         f"ZMAP Düğümü: {anom.get('grid_key', '-')} | Merkez: {anom.get('latitude', '-')}, {anom.get('longitude', '-')} "
         f"(Yarıçap: {anom.get('radius_km', '-')} km)\n"
+        f"Gözlem Başlangıcı: {anom.get('observed_since_tr', '-')} ({anom.get('observed_days', '-')} gün)\n"
         f"İzleme Seviyesi: {anom.get('alert_level', '-')} | Kalıcılık Onaylı: {anom.get('persistence_confirmed', False)}\n"
         f"Güncel b-Değeri: {anom.get('description', '-')} | Zemin b-Değeri: {anom.get('baseline', '-')} | "
         f"Sabit Mc: {anom.get('mc_fixed', '-')}\n"
@@ -176,11 +188,12 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
     )
 
     try:
-        client = genai.Client(api_key=api_key)
+        client = _get_genai_client(api_key)
         interaction = client.interactions.create(
             model=model,
             input=prompt,
             system_instruction=system_instruction,
+            generation_config={"thinking_level": "low", "max_output_tokens": 2048},
             store=False,
         )
         text = (interaction.output_text or "").strip()
@@ -315,6 +328,18 @@ async def background_radar_scan() -> None:
                                     anom["earthquake_count"],
                                     sent_at_utc=now_utc,
                                 )
+
+            if os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip():
+                sem = asyncio.Semaphore(4)
+
+                async def _warm_one(a: dict) -> None:
+                    async with sem:
+                        await asyncio.to_thread(generate_seismic_ai_commentary, a)
+
+                await asyncio.gather(
+                    *(_warm_one(a) for a in anom_data.get("anomalies", [])[:12]),
+                    return_exceptions=True,
+                )
         except asyncio.CancelledError:
             raise
         except Exception as e:
