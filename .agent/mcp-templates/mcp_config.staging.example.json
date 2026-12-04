@@ -1,0 +1,21 @@
+{
+  "_notes": {
+    "purpose": "Bu dosya yalnızca taslaktır; ~/.gemini/config/mcp_config.json dosyanıza otomatik yazılmaz.",
+    "already_installed_globally": "google-gemini/gemini-skills ve gemini-api-docs MCP sunucusu global gemini-api eklentinizde zaten aktiftir.",
+    "missing_recommended_optional_mcp": "agent/* dallarından main dalına PR/inceleme açmak için isteğe bağlı github MCP sunucusu eklenebilir; canlı DB erişimi kesinlikle eklenmemelidir.",
+    "staging_prerequisite": "toolbox kuruluysa önce `Copy-Item data/sismik_radar.db data/sismik_radar_staging.db` ile staging kopyası alın ve yalnızca ?mode=ro kaynağını kullanın."
+  },
+  "mcpServers": {
+    "sismik-staging-toolbox": {
+      "command": "toolbox",
+      "args": [
+        "--tools-file",
+        ".agent/mcp-templates/toolbox-staging.tools.yaml",
+        "--stdio"
+      ],
+      "env": {
+        "SISMIK_ENV": "staging-readonly"
+      }
+    }
+  }
+}

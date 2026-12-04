@@ -1,5 +1,21 @@
 # Sismik Radar — Workspace Rules & Project Context (`AGENTS.md`)
 
+## 0. Statik Çekirdek Kurallar & Receipt Harness (Değişmez Önek)
+
+> Prompt caching verimliliği için bu bölüm dosya başında sabit tutulur. Altındaki mevcut proje bağlamı ve kurallar aynen korunur.
+
+1. **Otonom Çalışma & Branch Politikası:** Rutin planlama, kodlama ve çevrimdışı doğrulama adımlarında onay beklemeden işi tamamla. Tüm kod/doküman değişikliklerini yalnızca `agent/<gorev-adi>` formatında yeni bir Git dalında yap.
+2. **Kesin Yasak Listesi (Deny-List — `.agent/hooks/guard_pre_tool.py` ile zorunlu kılınır):**
+   - `main` veya `prod` dalına doğrudan `push` / `merge` / `force-push` yapmak.
+   - Canlı SQLite (`data/sismik_radar.db`), GCP VM (`136.119.216.188` / `sismik-radar.service`), PostgreSQL (`deprem_v3`) veya Supabase üzerinde yazma/silme, `DROP`, `TRUNCATE`, `DELETE` ya da geri dönüşsüz şema değişikliği çalıştırmak (tüm testler izole geçici SQLite üzerinde çalışır).
+   - Otomasyon/test sırasında canlı Telegram (`@sismikyigit_bot`), AFAD/USGS ağ çağrısı, SMTP e-posta veya ücretli Gemini API çağrısı tetiklemek.
+   - `.env` dosyasını silmek, ezmek, loglamak veya commit etmek.
+3. **No Receipt, No Merge (Stop Hook — `.agent/hooks/stop_verify.py`):**
+   - Değişiklik içeren hiçbir görevi `.\.venv\Scripts\python.exe scripts/verify_harness.py` (veya `python scripts/verify_harness.py`) tüm kontrollerden geçip güncel `.agent/receipt.json` makbuzunu (`status: "passed"`) üretmeden "tamamlandı" olarak kapatma.
+4. **Döngü ve Maliyet Freni (3-Strike Brake):**
+   - Aynı hatayı üst üste 3 kez çözemezsen sonsuz döngüye girme; `scripts/verify_harness.py` 3. ardışık aynı hatada `.agent/receipt.json` içine otomatik `status: "blocked"` yazar (veya `--block "<neden>"` ile yaz) ve durup kullanıcıya mevcut durumu raporla.
+5. **Değişmez Teknoloji & Bilimsel Kurallar:** `google-genai>=3.5.0` + `client.interactions.create(...)` + `gemini-4-hydrogen` (eski SDK/modeller yasak); Türkiye saati `UTC+3` (`+03:00`); nötr istatistiksel gözlem dili (deprem tahmini/erken uyarı iddiası yasak).
+
 Bu depo, Türkiye ve yakın çevresi için tek yetkili AFAD SQLite kataloğu, **Uhrhammer (1986)** asimetrik artçı temizleme, sabit `0.25°` ZMAP (`N_live=60 / 180 gün`) + Aki-Utsu `b-değeri` / `b-positive` STAI stres izlemesi, nötr Telegram gözlem notu (`@sismikyigit_bot`) ve Gemini 4 Hydrogen sismotektonik yorumlayıcısı içeren **Sismik Radar** projesidir.
 
 ## 1. Dizin Mimarisi

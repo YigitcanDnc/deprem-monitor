@@ -40,3 +40,7 @@ frontend/turkey_fault_lines.json
 Thumbs.db
 temp/
 tmp/
+
+# Receipt Harness runtime outputs (keep hooks & templates tracked)
+.agent/receipt.json
+.agent/state/

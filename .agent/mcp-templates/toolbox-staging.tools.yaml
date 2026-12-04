@@ -1,0 +1,87 @@
+# ==============================================================================
+# Sismik Radar — Staging-Only, Read-Only MCP Toolbox Taslak Şablonu
+# ==============================================================================
+# UYARI: Bu dosya otomatik etkinleştirilmez ve global mcp_config.json dosyanızı
+# değiştirmez. Kullanmak isterseniz önce canlı SQLite dosyasının salt okunur bir
+# staging kopyasını oluşturun:
+#   Copy-Item data/sismik_radar.db data/sismik_radar_staging.db
+# Canlı veritabanına (data/sismik_radar.db) veya GCP VM'e KESİNLİKLE bağlamayın!
+# ==============================================================================
+
+sources:
+  sismik_staging_ro:
+    kind: sqlite
+    # SQLite URI salt okunur kipi: yazma/DROP/TRUNCATE/DELETE sürücü düzeyinde reddedilir.
+    path: "file:data/sismik_radar_staging.db?mode=ro"
+
+tools:
+  staging_db_stats:
+    kind: sqlite-sql
+    source: sismik_staging_ro
+    description: "Staging SQLite kopyasındaki toplam, poligon içi ve sığ kabuk olay özetini salt okunur döndürür."
+    statement: |
+      SELECT
+        COUNT(*) AS total_events,
+        SUM(CASE WHEN in_turkey_polygon = 1 AND is_shallow = 1 AND is_quarry_like = 0 THEN 1 ELSE 0 END) AS filtered_events,
+        MIN(event_time_utc) AS min_time_utc,
+        MAX(event_time_utc) AS max_time_utc
+      FROM earthquakes;
+
+  staging_recent_events:
+    kind: sqlite-sql
+    source: sismik_staging_ro
+    description: "Staging kopyasındaki en güncel N depremi (salt okunur SELECT) listeler."
+    parameters:
+      - name: limit_count
+        type: integer
+        description: "Döndürülecek maksimum olay sayısı (varsayılan öneri: 20)."
+    statement: |
+      SELECT
+        event_id,
+        event_time_tr,
+        latitude,
+        longitude,
+        depth,
+        magnitude,
+        mag_type,
+        location,
+        in_turkey_polygon,
+        is_shallow,
+        is_quarry_like
+      FROM earthquakes
+      ORDER BY event_time_utc DESC
+      LIMIT ?1;
+
+  staging_node_persistence:
+    kind: sqlite-sql
+    source: sismik_staging_ro
+    description: "Staging kopyasındaki aktif 0.25° düğüm kalıcılık kayıtlarını (node_persistence) salt okunur okur."
+    statement: |
+      SELECT
+        node_key,
+        alert_level,
+        first_triggered_utc,
+        last_seen_utc,
+        new_events_count
+      FROM node_persistence
+      ORDER BY last_seen_utc DESC;
+
+  staging_alert_state:
+    kind: sqlite-sql
+    source: sismik_staging_ro
+    description: "Staging kopyasındaki 72 saatlik gözlem notu soğuma durumunu (alert_state) salt okunur okur."
+    statement: |
+      SELECT
+        grid_key,
+        last_alert_utc,
+        last_alert_level,
+        last_event_count
+      FROM alert_state
+      ORDER BY last_alert_utc DESC;
+
+toolsets:
+  sismik_staging_readonly:
+    - staging_db_stats
+    - staging_recent_events
+    - staging_node_persistence
+    - staging_alert_state
