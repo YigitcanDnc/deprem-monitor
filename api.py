@@ -148,7 +148,7 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
     model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-4-hydrogen"
 
     cache_key = (
-        "v2_short",
+        "v3_short",
         str(anom.get("grid_key", "")),
         str(anom.get("description", "")),
         str(anom.get("z_score", "")),
@@ -167,7 +167,7 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
         "1) İlk satırda mutlaka 'Özet:' başlığıyla şu üç seviyeden tam olarak birini seç ve durumu net, "
         "anlaşılır tek bir cümleyle özetle: 'Özet: Rutin İzleme — ...', "
         "'Özet: Yakın İzleme (Orta Sapma) — ...' veya 'Özet: Belirgin b-Değeri Düşüşü — ...'.\n"
-        "2) Yeni satırda en fazla 2 kısa ve net cümleyle bölgedeki aktif fay kuşağını, güncel b-değeri/Z-skoru/STAI "
+        "2) Özet satırından sonra bir boş satır bırakarak en fazla 2 kısa ve net cümleyle bölgedeki aktif fay kuşağını, güncel b-değeri/Z-skoru/STAI "
         "teyidini ve gözlem süresini özetle.\n"
         "ÖNEMLİ: Yanıtın sonuna veya içine 'bu analiz kesin bir deprem tahmini veya ön-uyarı değildir' benzeri "
         "uyarı/feragat cümlesi KESİNLİKLE ekleme."

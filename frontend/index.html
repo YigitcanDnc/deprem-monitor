@@ -30,8 +30,6 @@
         .panel-section { margin-bottom: 16px; background: #1f2937; padding: 14px; border-radius: 8px; border: 1px solid #30363d; }
         .panel-section h2 { font-size: 0.98em; margin-bottom: 10px; color: #f3f4f6; border-bottom: 2px solid #2563eb; padding-bottom: 5px; }
 
-        .scope-box { margin-bottom: 14px; padding: 10px 12px; background: rgba(30, 58, 138, 0.22); border: 1px solid rgba(96, 165, 250, 0.45); border-radius: 8px; font-size: 12px; color: #dbeafe; line-height: 1.45; }
-
         .earthquake-item { display: block; width: 100%; text-align: left; background: #0d1117; padding: 10px; margin: 8px 0; border-radius: 6px; border: 1px solid #21262d; border-left: 4px solid; cursor: pointer; transition: transform 0.2s, box-shadow 0.2s; color: inherit; font-family: inherit; }
         .earthquake-item:hover { transform: translateX(4px); box-shadow: 0 2px 8px rgba(0,0,0,0.35); }
         .earthquake-item.mag-high { border-left-color: #dc2626; }
@@ -121,10 +119,6 @@
     <main id="mainContainer">
         <aside id="leftPanel" aria-label="İstatistikler ve sismik laboratuvar">
             <div id="sideAlert" role="status" aria-live="polite"></div>
-
-            <div class="scope-box">
-                <strong>Bilimsel Kapsam (Faz 2):</strong> Deprem tahmini yapmaz; Faz 2 Molchan doğrulamasına göre yalnızca istatistiksel b-değeri izleme ve bilgi panelidir.
-            </div>
 
             <section id="labSection" class="panel-section" aria-labelledby="labHeading">
                 <h2 id="labHeading">🔬 Sismik Laboratuvar</h2>
@@ -608,7 +602,7 @@
                 fallbackNote = 'YAKIN İZLEME (İstatistiksel Gözlem): Hafif negatif Z-skoru izleniyor.';
             }
 
-            return `<div style="color: #0f172a; padding: 8px; font-family: sans-serif; max-width: 325px; max-height: 360px; overflow-y: auto;">
+            return `<div style="color: #0f172a; padding: 8px; font-family: sans-serif; max-width: 330px;">
                         <h3 style="margin: 0; font-size:14px; color: #1e293b;">${escapeHtml(headerLabel)}</h3>
                         <div>
                             <span class="conf-badge badge-measured">0.25° ZMAP Düğümü (${nodeKey})</span>
@@ -623,8 +617,8 @@
                         <b>🧬 b-positive (STAI):</b> ${escapeHtml(bPosVal)} (${escapeHtml(staiLabel)})<br>
                         <b>🔥 Max Büyüklük:</b> M${escapeHtml(maxMagText)}<br>
                         <div style="margin-top: 10px; padding: 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 12px; color: #334155; line-height: 1.4;">${escapeHtml(anomaly.user_note || fallbackNote)}</div>
-                        <button type="button" onclick="interpretClusterWithAI('${escapeHtml(clusterKey)}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:7px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600; min-height: 32px;">🧠 Gemini 4 Hydrogen ile Sismotektonik Yorumla</button>
-                        <div id="ai_box_${escapeHtml(clusterKey)}" style="display:none; margin-top:8px; padding:8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; font-size:12px; color:#1e3a8a; line-height:1.45; white-space: pre-line; max-height: 170px; overflow-y: auto;"></div>
+                        <button type="button" onclick="interpretClusterWithAI('${escapeHtml(clusterKey)}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:7px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600; min-height: 32px;">🧠 Gemini ile Yorumla</button>
+                        <div id="ai_box_${escapeHtml(clusterKey)}" style="display:none; margin-top:8px; padding:10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:12px; color:#1e3a8a; line-height:1.5;"></div>
                     </div>`;
         }
 
@@ -984,7 +978,7 @@
 
                     const infoWindow = new google.maps.InfoWindow({
                         maxWidth: 345,
-                        content: `<div style="color: #0f172a; padding: 8px; font-family: sans-serif; max-width: 325px; max-height: 360px; overflow-y: auto;">
+                        content: `<div style="color: #0f172a; padding: 8px; font-family: sans-serif; max-width: 330px;">
                                     <h3 style="margin:0; font-size:14px; color: #1e293b;">Tarihsel Analiz (${escapeHtml(file.name)})</h3>
                                     <span class="conf-badge badge-measured">0.5° Tarihsel Grid</span>
                                     <hr style="margin:8px 0; border: 0; border-top: 1px solid #cbd5e1;">
@@ -994,8 +988,8 @@
                                     <b>🔥 Maksimum Sarsıntı:</b> M${escapeHtml(anomaly.max_magnitude != null ? Number(anomaly.max_magnitude).toFixed(1) : '0.0')}<br>
                                     <b>📈 Mikro Deprem:</b> ${Number(anomaly.earthquake_count || 0)}<br>
                                     <div style="margin-top: 10px; padding: 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 12px; color: #334155; line-height: 1.4;">${escapeHtml(anomaly.user_note || '')}</div>
-                                    <button type="button" onclick="interpretClusterWithAI('${escapeHtml(histKey)}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:7px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600; min-height: 32px;">🧠 Gemini 4 Hydrogen ile Sismotektonik Yorumla</button>
-                                    <div id="ai_box_${escapeHtml(histKey)}" style="display:none; margin-top:8px; padding:8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:4px; font-size:12px; color:#1e3a8a; line-height:1.45; white-space: pre-line; max-height: 170px; overflow-y: auto;"></div>
+                                    <button type="button" onclick="interpretClusterWithAI('${escapeHtml(histKey)}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:7px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600; min-height: 32px;">🧠 Gemini ile Yorumla</button>
+                                    <div id="ai_box_${escapeHtml(histKey)}" style="display:none; margin-top:8px; padding:10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:12px; color:#1e3a8a; line-height:1.5;"></div>
                                   </div>`
                     });
 
@@ -1019,12 +1013,41 @@
             }
         }
 
+        function renderAiCommentary(box, rawText) {
+            box.textContent = '';
+            const lines = String(rawText || '').trim().split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+            if (lines.length >= 2) {
+                const summaryEl = document.createElement('div');
+                summaryEl.style.fontWeight = '600';
+                summaryEl.style.color = '#1e3a8a';
+                summaryEl.style.lineHeight = '1.45';
+                summaryEl.textContent = lines[0];
+
+                const dividerEl = document.createElement('hr');
+                dividerEl.style.border = '0';
+                dividerEl.style.borderTop = '1px solid #93c5fd';
+                dividerEl.style.margin = '8px 0';
+
+                const detailEl = document.createElement('div');
+                detailEl.style.color = '#1e293b';
+                detailEl.style.lineHeight = '1.5';
+                detailEl.style.whiteSpace = 'pre-line';
+                detailEl.textContent = lines.slice(1).join('\n\n');
+
+                box.appendChild(summaryEl);
+                box.appendChild(dividerEl);
+                box.appendChild(detailEl);
+            } else {
+                box.textContent = lines[0] || 'Yorum üretilemedi.';
+            }
+        }
+
         async function interpretClusterWithAI(clusterKey) {
             const box = document.getElementById(`ai_box_${clusterKey}`);
             const payload = window._aiClusterRegistry[clusterKey];
             if (!box || !payload) return;
             box.style.display = 'block';
-            box.textContent = '⏳ Gemini 4 Hydrogen sismotektonik analiz hazırlanıyor...';
+            box.textContent = '⏳ Gemini yorumu hazırlanıyor...';
             try {
                 const resp = await fetch('/api/ai-interpret', {
                     method: 'POST',
@@ -1032,8 +1055,18 @@
                     body: JSON.stringify(payload)
                 });
                 const data = await resp.json();
-                box.textContent = data.commentary || 'Yorum üretilemedi.';
-                box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                renderAiCommentary(box, data.commentary);
+                requestAnimationFrame(() => {
+                    const iwEl = box.closest('.gm-style-iw-c');
+                    const mapEl = document.getElementById('map');
+                    if (iwEl && mapEl && map) {
+                        const iwRect = iwEl.getBoundingClientRect();
+                        const mapRect = mapEl.getBoundingClientRect();
+                        if (iwRect.top < mapRect.top + 56) {
+                            map.panBy(0, Math.round(iwRect.top - (mapRect.top + 56) - 8));
+                        }
+                    }
+                });
             } catch (err) {
                 box.textContent = '⚠️ AI yorum servisine ulaşılamadı.';
             }
