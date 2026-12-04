@@ -602,13 +602,13 @@
                 fallbackNote = 'YAKIN İZLEME (İstatistiksel Gözlem): Hafif negatif Z-skoru izleniyor.';
             }
 
-            return `<div style="color: #0f172a; padding: 8px; font-family: sans-serif; max-width: 330px;">
-                        <h3 style="margin: 0; font-size:14px; color: #1e293b;">${escapeHtml(headerLabel)}</h3>
+            return `<div style="color: #0f172a; padding: 4px 6px; font-family: sans-serif; font-size: 12.5px; line-height: 1.38; max-width: 342px;">
+                        <h3 style="margin: 0; font-size:13.5px; color: #1e293b;">${escapeHtml(headerLabel)}</h3>
                         <div>
                             <span class="conf-badge badge-measured">0.25° ZMAP Düğümü (${nodeKey})</span>
                             <span class="conf-badge ${badge.cls}">${badge.text}</span>
                         </div>
-                        <hr style="margin:8px 0; border: 0; border-top: 1px solid #cbd5e1;">
+                        <hr style="margin: 6px 0; border: 0; border-top: 1px solid #cbd5e1;">
                         <b>📍 Bölge:</b> ${escapeHtml(anomaly.location || 'Bilinmiyor')}<br>
                         <b>🕒 Gözlem Başlangıcı:</b> ${obsSinceText}<br>
                         <b>📊 Canlı b-Değeri:</b> ${escapeHtml(anomaly.description || 'Hesaplanamadı')} (N=${countVal}, ${escapeHtml(spanText)})<br>
@@ -616,9 +616,9 @@
                         <b>📐 Z-Skoru / Gamma P(b&lt;0.8·baz):</b> ${escapeHtml(zText)} / %${escapeHtml(pDropPct)}<br>
                         <b>🧬 b-positive (STAI):</b> ${escapeHtml(bPosVal)} (${escapeHtml(staiLabel)})<br>
                         <b>🔥 Max Büyüklük:</b> M${escapeHtml(maxMagText)}<br>
-                        <div style="margin-top: 10px; padding: 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 12px; color: #334155; line-height: 1.4;">${escapeHtml(anomaly.user_note || fallbackNote)}</div>
-                        <button type="button" onclick="interpretClusterWithAI('${escapeHtml(clusterKey)}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:7px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600; min-height: 32px;">🧠 Gemini ile Yorumla</button>
-                        <div id="ai_box_${escapeHtml(clusterKey)}" style="display:none; margin-top:8px; padding:10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:12px; color:#1e3a8a; line-height:1.5;"></div>
+                        <div style="margin-top: 7px; padding: 6px 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 11.5px; color: #334155; line-height: 1.35;">${escapeHtml(anomaly.user_note || fallbackNote)}</div>
+                        <button type="button" onclick="interpretClusterWithAI('${escapeHtml(clusterKey)}')" style="margin-top: 6px; width: 100%; background: #1e40af; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 600; min-height: 32px;">🧠 Gemini ile Yorumla</button>
+                        <div id="ai_box_${escapeHtml(clusterKey)}" style="display:none; margin-top:6px; padding:8px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:12px; color:#1e3a8a; line-height:1.42;"></div>
                     </div>`;
         }
 
@@ -662,7 +662,7 @@
                 window._aiClusterRegistry[clusterKey] = anomaly;
 
                 const infoWindow = new google.maps.InfoWindow({
-                    maxWidth: 345,
+                    maxWidth: 360,
                     content: buildZmapPopupHtml(anomaly, clusterKey, '📊 İstatistiksel ZMAP Gözlemi', ringColor)
                 });
 
@@ -670,6 +670,7 @@
                     if (currentActiveInfoWindow) currentActiveInfoWindow.close();
                     infoWindow.setPosition(center);
                     infoWindow.open(map);
+                    google.maps.event.addListenerOnce(infoWindow, 'domready', () => ensureInfoWindowVisible(document.getElementById(`ai_box_${clusterKey}`)));
                     currentActiveInfoWindow = infoWindow;
                 });
                 anomalyCircles.push(circle);
@@ -977,19 +978,19 @@
                     window._aiClusterRegistry[histKey] = anomaly;
 
                     const infoWindow = new google.maps.InfoWindow({
-                        maxWidth: 345,
-                        content: `<div style="color: #0f172a; padding: 8px; font-family: sans-serif; max-width: 330px;">
-                                    <h3 style="margin:0; font-size:14px; color: #1e293b;">Tarihsel Analiz (${escapeHtml(file.name)})</h3>
+                        maxWidth: 360,
+                        content: `<div style="color: #0f172a; padding: 4px 6px; font-family: sans-serif; font-size: 12.5px; line-height: 1.38; max-width: 342px;">
+                                    <h3 style="margin:0; font-size:13.5px; color: #1e293b;">Tarihsel Analiz (${escapeHtml(file.name)})</h3>
                                     <span class="conf-badge badge-measured">0.5° Tarihsel Grid</span>
-                                    <hr style="margin:8px 0; border: 0; border-top: 1px solid #cbd5e1;">
+                                    <hr style="margin: 6px 0; border: 0; border-top: 1px solid #cbd5e1;">
                                     <b>📍 Bölge:</b> ${escapeHtml(anomaly.location || 'Tarihsel Küme')}<br>
                                     <b>📊 b-Değeri:</b> ${escapeHtml(anomaly.description || '-')}<br>
                                     <b>📉 Zemin Ortalaması:</b> ${escapeHtml(histBaselineVal)}<br>
                                     <b>🔥 Maksimum Sarsıntı:</b> M${escapeHtml(anomaly.max_magnitude != null ? Number(anomaly.max_magnitude).toFixed(1) : '0.0')}<br>
                                     <b>📈 Mikro Deprem:</b> ${Number(anomaly.earthquake_count || 0)}<br>
-                                    <div style="margin-top: 10px; padding: 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 12px; color: #334155; line-height: 1.4;">${escapeHtml(anomaly.user_note || '')}</div>
-                                    <button type="button" onclick="interpretClusterWithAI('${escapeHtml(histKey)}')" style="margin-top:8px; width:100%; background:#1e40af; color:white; border:none; padding:7px 10px; border-radius:4px; cursor:pointer; font-size:12px; font-weight:600; min-height: 32px;">🧠 Gemini ile Yorumla</button>
-                                    <div id="ai_box_${escapeHtml(histKey)}" style="display:none; margin-top:8px; padding:10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:12px; color:#1e3a8a; line-height:1.5;"></div>
+                                    <div style="margin-top: 7px; padding: 6px 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 11.5px; color: #334155; line-height: 1.35;">${escapeHtml(anomaly.user_note || '')}</div>
+                                    <button type="button" onclick="interpretClusterWithAI('${escapeHtml(histKey)}')" style="margin-top: 6px; width: 100%; background: #1e40af; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 600; min-height: 32px;">🧠 Gemini ile Yorumla</button>
+                                    <div id="ai_box_${escapeHtml(histKey)}" style="display:none; margin-top:6px; padding:8px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:12px; color:#1e3a8a; line-height:1.42;"></div>
                                   </div>`
                     });
 
@@ -997,6 +998,7 @@
                         if (currentActiveInfoWindow) currentActiveInfoWindow.close();
                         infoWindow.setPosition(center);
                         infoWindow.open(map);
+                        google.maps.event.addListenerOnce(infoWindow, 'domready', () => ensureInfoWindowVisible(document.getElementById(`ai_box_${histKey}`)));
                         currentActiveInfoWindow = infoWindow;
                     });
                     anomalyCircles.push(circle);
@@ -1042,6 +1044,33 @@
             }
         }
 
+        function ensureInfoWindowVisible(targetEl) {
+            if (!targetEl || !map) return;
+            setTimeout(() => {
+                const iwEl = targetEl.closest('.gm-style-iw-c');
+                const mapEl = document.getElementById('map');
+                if (!iwEl || !mapEl) return;
+                const iwRect = iwEl.getBoundingClientRect();
+                const mapRect = mapEl.getBoundingClientRect();
+                const safeTop = mapRect.top + 64;
+                const safeLeft = mapRect.left + 12;
+                const safeRight = mapRect.right - 12;
+                let dx = 0;
+                let dy = 0;
+                if (iwRect.top < safeTop) {
+                    dy = Math.round(iwRect.top - safeTop - 10);
+                }
+                if (iwRect.left < safeLeft) {
+                    dx = Math.round(iwRect.left - safeLeft - 8);
+                } else if (iwRect.right > safeRight) {
+                    dx = Math.round(iwRect.right - safeRight + 8);
+                }
+                if (dx !== 0 || dy !== 0) {
+                    map.panBy(dx, dy);
+                }
+            }, 90);
+        }
+
         async function interpretClusterWithAI(clusterKey) {
             const box = document.getElementById(`ai_box_${clusterKey}`);
             const payload = window._aiClusterRegistry[clusterKey];
@@ -1056,17 +1085,7 @@
                 });
                 const data = await resp.json();
                 renderAiCommentary(box, data.commentary);
-                requestAnimationFrame(() => {
-                    const iwEl = box.closest('.gm-style-iw-c');
-                    const mapEl = document.getElementById('map');
-                    if (iwEl && mapEl && map) {
-                        const iwRect = iwEl.getBoundingClientRect();
-                        const mapRect = mapEl.getBoundingClientRect();
-                        if (iwRect.top < mapRect.top + 56) {
-                            map.panBy(0, Math.round(iwRect.top - (mapRect.top + 56) - 8));
-                        }
-                    }
-                });
+                ensureInfoWindowVisible(box);
             } catch (err) {
                 box.textContent = '⚠️ AI yorum servisine ulaşılamadı.';
             }

@@ -318,6 +318,185 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return EARTH_RADIUS_KM * 2.0 * math.asin(min(1.0, math.sqrt(a)))
 
 
+def _compute_node_onset_utc(
+    all_dates: list[datetime],
+    all_mags: np.ndarray,
+    idx_mc_400: np.ndarray,
+    meta: dict,
+    n_live: int,
+    max_window_days: int,
+    ref_utc: datetime,
+) -> datetime:
+    mc_fixed = float(meta["mc"])
+    b_baz = float(meta["b_baseline"])
+    sigma_baz = float(meta["sigma_baseline"])
+    sigma_nat = float(meta["sigma_natural"])
+    beta_thresh = 0.8 * b_baz * math.log(10.0)
+
+    if len(idx_mc_400) < n_live:
+        return ref_utc
+
+    onset_utc = all_dates[int(idx_mc_400[-1])]
+    for end_pos in range(len(idx_mc_400), n_live - 1, -1):
+        sub = idx_mc_400[end_pos - n_live : end_pos]
+        t_start = all_dates[int(sub[0])]
+        t_end = all_dates[int(sub[-1])]
+        span_days = (t_end - t_start).total_seconds() / 86400.0
+        if span_days > max_window_days:
+            break
+        b_w, sig_w, nv_w, sum_exc_w = calculate_b_aki_utsu(all_mags[sub], mc_fixed)
+        if b_w is None or sig_w is None or sum_exc_w <= 0.0:
+            break
+        z_w = (b_w - b_baz) / max(math.sqrt(sig_w ** 2 + sigma_baz ** 2 + sigma_nat ** 2), 1e-6)
+        p_w = float(gamma_dist.cdf(beta_thresh, a=nv_w, scale=1.0 / sum_exc_w))
+        if z_w <= -0.5 or p_w >= 0.90:
+            onset_utc = t_end
+        else:
+            break
+    return onset_utc
+
+
+def _build_node_user_note(
+    node_key: str,
+    alert_level: str,
+    z_score: float,
+    p_drop: float,
+    b_live: float,
+    sigma_live: float,
+    b_baz: float,
+    mc_fixed: float,
+    n_v: int,
+    window_days_span: float,
+    stai_suspect: bool,
+) -> str:
+    stai_note = " [STAI uyarısı: b-positive düşüşü teyit etmiyor]" if stai_suspect else ""
+    if alert_level == "red":
+        return (
+            f"BELİRGİN b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem — Düğüm: {node_key}): "
+            f"Z={z_score:.2f}, Gamma P={p_drop*100:.1f}% "
+            f"(Canlı b={b_live:.2f} ±{sigma_live:.2f}, Zemin b={b_baz:.2f}, Mc={mc_fixed:.1f}, "
+            f"N={n_v} / {window_days_span:.0f}g){stai_note}. Deprem tahmini değildir."
+        )
+    if alert_level == "orange":
+        return (
+            f"ORTA DÜZEY b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem — Düğüm: {node_key}): "
+            f"Z={z_score:.2f}, Gamma P={p_drop*100:.1f}% "
+            f"(Canlı b={b_live:.2f} ±{sigma_live:.2f}, Zemin b={b_baz:.2f}, Mc={mc_fixed:.1f}, "
+            f"N={n_v} / {window_days_span:.0f}g){stai_note}. Deprem tahmini değildir."
+        )
+    if alert_level == "yellow":
+        return (
+            f"YAKIN İZLEME (İstatistiksel Gözlem — Düğüm: {node_key}): Hafif negatif Z-skoru "
+            f"(Z={z_score:.2f}, b={b_live:.2f}, Zemin={b_baz:.2f}, Mc={mc_fixed:.1f}, N={n_v} / {window_days_span:.0f}g)."
+        )
+    return (
+        f"RUTİN İZLEME (İstatistiksel Gözlem — Düğüm: {node_key}): Zemin b-değeriyle uyumlu "
+        f"(Z={z_score:.2f}, b={b_live:.2f} ±{sigma_live:.2f}, Zemin={b_baz:.2f}, Mc={mc_fixed:.1f}, N={n_v} / {window_days_span:.0f}g)."
+    )
+
+
+def _compute_single_node_stats(
+    node_key: str,
+    meta: dict,
+    idx_chron: np.ndarray,
+    raw_dists: np.ndarray,
+    eval_df: pd.DataFrame,
+    mags_all: np.ndarray,
+    mags_r_all: np.ndarray,
+    ids_all: list[str],
+    locs_all: list[str],
+    n_live: int,
+    radius_km: float,
+) -> tuple[dict | None, int]:
+    mc_fixed = float(meta["mc"])
+    idx_mc = idx_chron[mags_r_all[idx_chron] >= mc_fixed - 1e-9]
+    if len(idx_mc) < n_live:
+        return None, int(len(idx_mc))
+
+    sub_idx = idx_mc[-n_live:]
+    sub_mags = mags_all[sub_idx]
+    b_live, sigma_live, n_v, sum_excess = calculate_b_aki_utsu(sub_mags, mc_fixed)
+    if b_live is None or sigma_live is None or sum_excess <= 0.0:
+        return None, int(len(idx_mc))
+
+    b_pos, _, _ = calculate_b_positive(mags_all[idx_chron[-max(n_live, 100):]], dm_min=0.2, min_diffs=25)
+    window_days_span = round(
+        (eval_df.iloc[int(sub_idx[-1])]["ParsedDate"] - eval_df.iloc[int(sub_idx[0])]["ParsedDate"]).total_seconds()
+        / 86400.0,
+        1,
+    )
+
+    b_baz = float(meta["b_baseline"])
+    sigma_baz = float(meta["sigma_baseline"])
+    sigma_nat = float(meta["sigma_natural"])
+
+    z_denom = math.sqrt(sigma_live ** 2 + sigma_baz ** 2 + sigma_nat ** 2)
+    z_score = (b_live - b_baz) / max(z_denom, 1e-6)
+
+    beta_thresh = 0.8 * b_baz * math.log(10.0)
+    p_drop = float(gamma_dist.cdf(beta_thresh, a=n_v, scale=1.0 / sum_excess))
+
+    b_pos_baz = meta.get("b_pos_baseline")
+    stai_suspect = bool(
+        b_pos is not None
+        and b_pos_baz is not None
+        and (b_pos >= float(b_pos_baz) * 0.95)
+        and (z_score <= -2.0 or p_drop >= 0.90)
+    )
+
+    if (z_score <= -3.0 or p_drop >= 0.97) and not stai_suspect:
+        alert_level = "red"
+    elif z_score <= -2.0 or p_drop >= 0.90:
+        alert_level = "orange"
+    elif z_score <= -0.5:
+        alert_level = "yellow"
+    else:
+        alert_level = "normal"
+
+    nearest_pos = int(np.argmin(raw_dists))
+    loc_name = str(meta.get("location_hint") or locs_all[int(idx_chron[nearest_pos])] if len(idx_chron) else meta.get("location_hint") or node_key)
+    user_note = _build_node_user_note(
+        node_key, alert_level, z_score, p_drop, b_live, sigma_live, b_baz, mc_fixed, n_v, window_days_span, stai_suspect
+    )
+
+    payload = {
+        "latitude": float(meta["lat"]),
+        "longitude": float(meta["lon"]),
+        "radius_km": float(radius_km),
+        "alert_level": alert_level,
+        "description": f"{b_live:.2f} ±{sigma_live:.2f}",
+        "b_live": round(float(b_live), 3),
+        "sigma_live": round(float(sigma_live), 3),
+        "earthquake_count": int(n_v),
+        "sample_count_mc": int(len(idx_mc)),
+        "window_days_span": window_days_span,
+        "max_magnitude": float(np.max(sub_mags)),
+        "user_note": user_note,
+        "location": loc_name,
+        "grid_key": node_key,
+        "baseline_confidence": "measured",
+        "baseline": round(b_baz, 3),
+        "mc_fixed": mc_fixed,
+        "z_score": round(z_score, 2),
+        "p_drop": round(p_drop, 4),
+        "b_positive": round(b_pos, 3) if b_pos is not None else None,
+        "stai_suspect": stai_suspect,
+        "recent_event_ids": [ids_all[k] for k in sub_idx],
+    }
+    return payload, int(len(idx_mc))
+
+
+def _ensure_naive_utc_series(df: pd.DataFrame) -> pd.Series:
+    if "ParsedDate" in df.columns:
+        ts = pd.to_datetime(df["ParsedDate"])
+    else:
+        time_col = "event_time_utc" if "event_time_utc" in df.columns else "timestamp"
+        ts = pd.to_datetime(df[time_col])
+    if ts.dt.tz is not None:
+        ts = ts.dt.tz_convert(catalog_db.UTC_TZ).dt.tz_localize(None)
+    return ts
+
+
 def evaluate_live_nodes(
     df_400d_filtered: pd.DataFrame,
     node_baselines: dict[str, dict],
@@ -337,9 +516,7 @@ def evaluate_live_nodes(
         return {"count": 0, "anomalies": [], "evaluated_nodes": 0}
 
     df = df_400d_filtered.copy()
-    if "ParsedDate" not in df.columns:
-        time_col = "event_time_utc" if "event_time_utc" in df.columns else "timestamp"
-        df["ParsedDate"] = pd.to_datetime(df[time_col])
+    df["ParsedDate"] = _ensure_naive_utc_series(df)
 
     df = decluster_dataframe(df, "magnitude", "latitude", "longitude", "ParsedDate")
     df_sorted = df.sort_values("ParsedDate", ascending=True).reset_index(drop=True)
@@ -375,102 +552,29 @@ def evaluate_live_nodes(
 
         order_time = np.argsort(raw_idx)
         idx_chron = raw_idx[order_time]
-        mc_fixed = float(meta["mc"])
-
-        idx_mc = idx_chron[mags_r_all[idx_chron] >= mc_fixed - 1e-9]
-        if len(idx_mc) < n_live:
+        cand, _ = _compute_single_node_stats(
+            node_key,
+            meta,
+            idx_chron,
+            dists[i][order_time],
+            eval_df,
+            mags_all,
+            mags_r_all,
+            ids_all,
+            locs_all,
+            n_live,
+            radius_km,
+        )
+        if cand is None:
             continue
 
         evaluated_nodes += 1
-        sub_idx = idx_mc[-n_live:]
-        sub_mags = mags_all[sub_idx]
-
-        b_live, sigma_live, n_v, sum_excess = calculate_b_aki_utsu(sub_mags, mc_fixed)
-        if b_live is None or sigma_live is None or sum_excess <= 0.0:
-            continue
-
-        # b-positive tüm komşuluk zaman serisi üzerinde hesaplanır (daha geniş eşik hassasiyeti)
-        b_pos, sigma_b_pos, _ = calculate_b_positive(mags_all[idx_chron[-max(n_live, 100):]], dm_min=0.2, min_diffs=25)
-        window_days_span = round(
-            (eval_df.iloc[int(sub_idx[-1])]["ParsedDate"] - eval_df.iloc[int(sub_idx[0])]["ParsedDate"]).total_seconds()
-            / 86400.0,
-            1,
-        )
-
-        b_baz = float(meta["b_baseline"])
-        sigma_baz = float(meta["sigma_baseline"])
-        sigma_nat = float(meta["sigma_natural"])
-
-        z_denom = math.sqrt(sigma_live ** 2 + sigma_baz ** 2 + sigma_nat ** 2)
-        z_score = (b_live - b_baz) / max(z_denom, 1e-6)
-
-        beta_thresh = 0.8 * b_baz * math.log(10.0)
-        p_drop = float(gamma_dist.cdf(beta_thresh, a=n_v, scale=1.0 / sum_excess))
-
-        b_pos_baz = meta.get("b_pos_baseline")
-        stai_suspect = bool(
-            b_pos is not None
-            and b_pos_baz is not None
-            and (b_pos >= float(b_pos_baz) * 0.95)
-            and (z_score <= -2.0 or p_drop >= 0.90)
-        )
-
-        if (z_score <= -3.0 or p_drop >= 0.97) and not stai_suspect:
-            alert_level = "red"
-        elif z_score <= -2.0 or p_drop >= 0.90:
-            alert_level = "orange"
-        else:
-            alert_level = "yellow"
 
         # Haritada sadece anlamlı izlenen düğümleri (turuncu/kırmızı veya z <= -0.5) tut
-        if alert_level == "yellow" and z_score > -0.5:
+        if cand["alert_level"] == "normal":
             continue
 
-        stai_note = " [STAI uyarısı: b-positive düşüşü teyit etmiyor]" if stai_suspect else ""
-        if alert_level == "red":
-            user_note = (
-                f"BELİRGİN b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem — Düğüm: {node_key}): "
-                f"Z={z_score:.2f}, Gamma P={p_drop*100:.1f}% "
-                f"(Canlı b={b_live:.2f} ±{sigma_live:.2f}, Zemin b={b_baz:.2f}, Mc={mc_fixed:.1f}, "
-                f"N={n_v} / {window_days_span:.0f}g){stai_note}. Deprem tahmini değildir."
-            )
-        elif alert_level == "orange":
-            user_note = (
-                f"ORTA DÜZEY b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem — Düğüm: {node_key}): "
-                f"Z={z_score:.2f}, Gamma P={p_drop*100:.1f}% "
-                f"(Canlı b={b_live:.2f} ±{sigma_live:.2f}, Zemin b={b_baz:.2f}, Mc={mc_fixed:.1f}, "
-                f"N={n_v} / {window_days_span:.0f}g){stai_note}. Deprem tahmini değildir."
-            )
-        else:
-            user_note = (
-                f"YAKIN İZLEME (İstatistiksel Gözlem — Düğüm: {node_key}): Hafif negatif Z-skoru "
-                f"(Z={z_score:.2f}, b={b_live:.2f}, Zemin={b_baz:.2f}, Mc={mc_fixed:.1f}, N={n_v} / {window_days_span:.0f}g)."
-            )
-
-        nearest_pos = int(np.argmin(dists[i]))
-        loc_name = str(meta.get("location_hint") or locs_all[int(raw_idx[nearest_pos])])
-
-        candidates.append({
-            "latitude": float(meta["lat"]),
-            "longitude": float(meta["lon"]),
-            "radius_km": float(radius_km),
-            "alert_level": alert_level,
-            "description": f"{b_live:.2f} ±{sigma_live:.2f}",
-            "earthquake_count": int(n_v),
-            "window_days_span": window_days_span,
-            "max_magnitude": float(np.max(sub_mags)),
-            "user_note": user_note,
-            "location": loc_name,
-            "grid_key": node_key,
-            "baseline_confidence": "measured",
-            "baseline": round(b_baz, 3),
-            "mc_fixed": mc_fixed,
-            "z_score": round(z_score, 2),
-            "p_drop": round(p_drop, 4),
-            "b_positive": round(b_pos, 3) if b_pos is not None else None,
-            "stai_suspect": stai_suspect,
-            "recent_event_ids": [ids_all[k] for k in sub_idx],
-        })
+        candidates.append(cand)
 
     # 50 km içi pik tekilleştirme (şiddet derecesi -> en düşük Z-skoru öncelikli)
     severity_rank = {"red": 0, "orange": 1, "yellow": 2}
@@ -486,12 +590,7 @@ def evaluate_live_nodes(
         all_coords_rad = np.radians(df_sorted[["latitude", "longitude"]].to_numpy(dtype=np.float64))
         all_mags = df_sorted["magnitude"].to_numpy(dtype=np.float64)
         all_mags_r = np.round(all_mags, 1)
-        all_dates = [
-            pd.Timestamp(ts).tz_convert(catalog_db.UTC_TZ).tz_localize(None).to_pydatetime()
-            if pd.Timestamp(ts).tzinfo is not None
-            else pd.Timestamp(ts).to_pydatetime()
-            for ts in df_sorted["ParsedDate"]
-        ]
+        all_dates = [pd.Timestamp(ts).to_pydatetime() for ts in df_sorted["ParsedDate"]]
         all_tree = BallTree(all_coords_rad, metric="haversine")
         sel_coords_rad = np.radians(
             np.array([(float(c["latitude"]), float(c["longitude"])) for c in selected], dtype=np.float64)
@@ -501,34 +600,11 @@ def evaluate_live_nodes(
         for idx_sel, cand in enumerate(selected):
             meta = node_baselines[cand["grid_key"]]
             mc_fixed = float(meta["mc"])
-            b_baz = float(meta["b_baseline"])
-            sigma_baz = float(meta["sigma_baseline"])
-            sigma_nat = float(meta["sigma_natural"])
-            beta_thresh = 0.8 * b_baz * math.log(10.0)
-
             idx_400 = np.sort(sel_nbrs[idx_sel])
             idx_mc_400 = idx_400[all_mags_r[idx_400] >= mc_fixed - 1e-9]
-
-            onset_utc = ref_utc
-            if len(idx_mc_400) >= n_live:
-                onset_utc = all_dates[int(idx_mc_400[-1])]
-                for end_pos in range(len(idx_mc_400), n_live - 1, -1):
-                    sub = idx_mc_400[end_pos - n_live : end_pos]
-                    t_start = all_dates[int(sub[0])]
-                    t_end = all_dates[int(sub[-1])]
-                    span_days = (t_end - t_start).total_seconds() / 86400.0
-                    if span_days > max_window_days:
-                        break
-                    b_w, sig_w, nv_w, sum_exc_w = calculate_b_aki_utsu(all_mags[sub], mc_fixed)
-                    if b_w is None or sig_w is None or sum_exc_w <= 0.0:
-                        break
-                    z_w = (b_w - b_baz) / max(math.sqrt(sig_w ** 2 + sigma_baz ** 2 + sigma_nat ** 2), 1e-6)
-                    p_w = float(gamma_dist.cdf(beta_thresh, a=nv_w, scale=1.0 / sum_exc_w))
-                    if z_w <= -0.5 or p_w >= 0.90:
-                        onset_utc = t_end
-                    else:
-                        break
-
+            onset_utc = _compute_node_onset_utc(
+                all_dates, all_mags, idx_mc_400, meta, n_live, max_window_days, ref_utc
+            )
             onset_tr = onset_utc.replace(tzinfo=catalog_db.UTC_TZ).astimezone(catalog_db.TR_TZ)
             cand["observed_since_utc"] = onset_utc.strftime("%Y-%m-%dT%H:%M:%S")
             cand["observed_since_tr"] = onset_tr.strftime("%d.%m.%Y %H:%M")
@@ -538,4 +614,194 @@ def evaluate_live_nodes(
         "count": len(selected),
         "evaluated_nodes": evaluated_nodes,
         "anomalies": selected,
+    }
+
+
+def evaluate_region_nodes(
+    df_400d_filtered: pd.DataFrame,
+    node_baselines: dict[str, dict],
+    target_node_keys: list[str],
+    radius_km: float = DEFAULT_RADIUS_KM,
+    n_live: int = DEFAULT_N_LIVE,
+    max_window_days: int = DEFAULT_MAX_WINDOW_DAYS,
+    now_utc: Optional[datetime] = None,
+) -> dict:
+    """
+    Belirli düğüm anahtarları için anlık bölgesel ZMAP + ham 7g/30g sismisite özetini döndürür.
+    Normal ve yetersiz örneklemli düğümler de raporlanır (Telegram /durum ve /api/region-status için).
+    """
+    valid_keys = [k for k in target_node_keys if k in node_baselines]
+    if not valid_keys:
+        return {"found": False, "node_count": 0, "primary_node": None, "nodes": []}
+
+    ref_utc = now_utc or datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None)
+    ref_tr = ref_utc.replace(tzinfo=catalog_db.UTC_TZ).astimezone(catalog_db.TR_TZ)
+
+    target_coords_rad = np.radians(
+        np.array([(float(node_baselines[k]["lat"]), float(node_baselines[k]["lon"])) for k in valid_keys], dtype=np.float64)
+    )
+
+    events_7d_list = [0] * len(valid_keys)
+    max_mag_7d_list = [0.0] * len(valid_keys)
+    events_30d_list = [0] * len(valid_keys)
+    max_mag_30d_list = [0.0] * len(valid_keys)
+
+    has_data = not df_400d_filtered.empty
+    df_work = df_400d_filtered.copy() if has_data else pd.DataFrame()
+    if has_data:
+        df_work["ParsedDate"] = _ensure_naive_utc_series(df_work)
+        raw_coords_rad = np.radians(df_work[["latitude", "longitude"]].to_numpy(dtype=np.float64))
+        raw_mags = df_work["magnitude"].to_numpy(dtype=np.float64)
+        raw_dates = [pd.Timestamp(ts).to_pydatetime() for ts in df_work["ParsedDate"]]
+        raw_tree = BallTree(raw_coords_rad, metric="haversine")
+        raw_nbrs = raw_tree.query_radius(target_coords_rad, r=radius_km / EARTH_RADIUS_KM, sort_results=False)
+        cutoff_7d = ref_utc - timedelta(days=7)
+        cutoff_30d = ref_utc - timedelta(days=30)
+
+        for idx_t, nbr_arr in enumerate(raw_nbrs):
+            c7, m7, c30, m30 = 0, 0.0, 0, 0.0
+            for j in nbr_arr:
+                dt_ev = raw_dates[int(j)]
+                mag_ev = float(raw_mags[int(j)])
+                if dt_ev >= cutoff_30d:
+                    c30 += 1
+                    if mag_ev > m30:
+                        m30 = mag_ev
+                    if dt_ev >= cutoff_7d:
+                        c7 += 1
+                        if mag_ev > m7:
+                            m7 = mag_ev
+            events_7d_list[idx_t] = c7
+            max_mag_7d_list[idx_t] = round(m7, 1)
+            events_30d_list[idx_t] = c30
+            max_mag_30d_list[idx_t] = round(m30, 1)
+
+    eval_df = pd.DataFrame()
+    df_sorted = pd.DataFrame()
+    eval_nbrs: list[np.ndarray] = [np.array([], dtype=int) for _ in valid_keys]
+    eval_dists: list[np.ndarray] = [np.array([], dtype=float) for _ in valid_keys]
+    all_nbrs: list[np.ndarray] = [np.array([], dtype=int) for _ in valid_keys]
+    all_dates: list[datetime] = []
+    all_mags = np.array([], dtype=np.float64)
+    all_mags_r = np.array([], dtype=np.float64)
+    mags_all = np.array([], dtype=np.float64)
+    mags_r_all = np.array([], dtype=np.float64)
+    ids_all: list[str] = []
+    locs_all: list[str] = []
+
+    if has_data:
+        declust_df = decluster_dataframe(df_work, "magnitude", "latitude", "longitude", "ParsedDate")
+        df_sorted = declust_df.sort_values("ParsedDate", ascending=True).reset_index(drop=True)
+        eval_cutoff = ref_utc - timedelta(days=max_window_days)
+        eval_df = df_sorted[df_sorted["ParsedDate"] >= eval_cutoff].reset_index(drop=True)
+
+        if not eval_df.empty:
+            coords_rad = np.radians(eval_df[["latitude", "longitude"]].to_numpy(dtype=np.float64))
+            mags_all = eval_df["magnitude"].to_numpy(dtype=np.float64)
+            mags_r_all = np.round(mags_all, 1)
+            id_col = "event_id" if "event_id" in eval_df.columns else None
+            ids_all = eval_df[id_col].astype(str).tolist() if id_col else [str(k) for k in range(len(eval_df))]
+            locs_all = eval_df["location"].astype(str).tolist() if "location" in eval_df.columns else ["Türkiye"] * len(eval_df)
+            eval_tree = BallTree(coords_rad, metric="haversine")
+            eval_nbrs, eval_dists = eval_tree.query_radius(
+                target_coords_rad, r=radius_km / EARTH_RADIUS_KM, return_distance=True, sort_results=False
+            )
+
+        if not df_sorted.empty:
+            all_coords_rad = np.radians(df_sorted[["latitude", "longitude"]].to_numpy(dtype=np.float64))
+            all_mags = df_sorted["magnitude"].to_numpy(dtype=np.float64)
+            all_mags_r = np.round(all_mags, 1)
+            all_dates = [pd.Timestamp(ts).to_pydatetime() for ts in df_sorted["ParsedDate"]]
+            all_tree = BallTree(all_coords_rad, metric="haversine")
+            all_nbrs = all_tree.query_radius(target_coords_rad, r=radius_km / EARTH_RADIUS_KM, sort_results=False)
+
+    evaluated: list[dict] = []
+    for idx_t, node_key in enumerate(valid_keys):
+        meta = node_baselines[node_key]
+        raw_idx = eval_nbrs[idx_t]
+        node_payload: dict | None = None
+        mc_count = 0
+
+        if len(raw_idx) >= n_live and not eval_df.empty:
+            order_time = np.argsort(raw_idx)
+            idx_chron = raw_idx[order_time]
+            node_payload, mc_count = _compute_single_node_stats(
+                node_key,
+                meta,
+                idx_chron,
+                eval_dists[idx_t][order_time],
+                eval_df,
+                mags_all,
+                mags_r_all,
+                ids_all,
+                locs_all,
+                n_live,
+                radius_km,
+            )
+        elif not eval_df.empty and len(raw_idx) > 0:
+            mc_fixed = float(meta["mc"])
+            mc_count = int(np.sum(mags_r_all[raw_idx] >= mc_fixed - 1e-9))
+
+        if node_payload is None:
+            b_baz = float(meta["b_baseline"])
+            mc_fixed = float(meta["mc"])
+            node_payload = {
+                "latitude": float(meta["lat"]),
+                "longitude": float(meta["lon"]),
+                "radius_km": float(radius_km),
+                "alert_level": "insufficient",
+                "description": "Yetersiz örneklem",
+                "b_live": None,
+                "sigma_live": None,
+                "earthquake_count": mc_count,
+                "sample_count_mc": mc_count,
+                "window_days_span": float(max_window_days),
+                "max_magnitude": max_mag_30d_list[idx_t],
+                "user_note": (
+                    f"YETERSİZ GÜNCEL ÖRNEKLEM (Düğüm: {node_key}): Son {max_window_days} günde "
+                    f"Mc={mc_fixed:.1f} üzeri {mc_count}/{n_live} bağımsız olay mevcut."
+                ),
+                "location": str(meta.get("location_hint") or node_key),
+                "grid_key": node_key,
+                "baseline_confidence": "measured",
+                "baseline": round(b_baz, 3),
+                "mc_fixed": mc_fixed,
+                "z_score": None,
+                "p_drop": None,
+                "b_positive": None,
+                "stai_suspect": False,
+                "recent_event_ids": [],
+            }
+        elif node_payload["alert_level"] in ("red", "orange", "yellow") and not df_sorted.empty:
+            idx_400 = np.sort(all_nbrs[idx_t])
+            idx_mc_400 = idx_400[all_mags_r[idx_400] >= float(meta["mc"]) - 1e-9]
+            onset_utc = _compute_node_onset_utc(
+                all_dates, all_mags, idx_mc_400, meta, n_live, max_window_days, ref_utc
+            )
+            onset_tr = onset_utc.replace(tzinfo=catalog_db.UTC_TZ).astimezone(catalog_db.TR_TZ)
+            node_payload["observed_since_utc"] = onset_utc.strftime("%Y-%m-%dT%H:%M:%S")
+            node_payload["observed_since_tr"] = onset_tr.strftime("%d.%m.%Y %H:%M")
+            node_payload["observed_days"] = round(max(0.0, (ref_utc - onset_utc).total_seconds() / 86400.0), 1)
+
+        node_payload["events_7d"] = events_7d_list[idx_t]
+        node_payload["max_mag_7d"] = max_mag_7d_list[idx_t]
+        node_payload["events_30d"] = events_30d_list[idx_t]
+        node_payload["max_mag_30d"] = max_mag_30d_list[idx_t]
+        evaluated.append(node_payload)
+
+    severity_rank = {"red": 0, "orange": 1, "yellow": 2, "normal": 3, "insufficient": 4}
+    evaluated.sort(
+        key=lambda item: (
+            severity_rank.get(item["alert_level"], 9),
+            item["z_score"] if item["z_score"] is not None else 999.0,
+            -item["events_30d"],
+        )
+    )
+
+    return {
+        "found": True,
+        "evaluated_at_tr": ref_tr.isoformat(timespec="seconds"),
+        "node_count": len(evaluated),
+        "primary_node": evaluated[0],
+        "nodes": evaluated,
     }

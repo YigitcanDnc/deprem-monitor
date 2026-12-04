@@ -1,0 +1,552 @@
+# -*- coding: utf-8 -*-
+"""On-demand Telegram regional status command resolver, formatter, and polling loop."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import html
+import math
+import re
+from typing import Any, Awaitable, Callable
+
+import requests
+
+TR_TZ = timezone(timedelta(hours=3))
+EARTH_RADIUS_KM = 6371.0
+
+_TR_FOLD_MAP = str.maketrans({
+    "İ": "i",
+    "I": "i",
+    "ı": "i",
+    "Ş": "s",
+    "ş": "s",
+    "Ğ": "g",
+    "ğ": "g",
+    "Ü": "u",
+    "ü": "u",
+    "Ö": "o",
+    "ö": "o",
+    "Ç": "c",
+    "ç": "c",
+    "Â": "a",
+    "â": "a",
+    "Î": "i",
+    "î": "i",
+    "Û": "u",
+    "û": "u",
+})
+
+PROVINCE_CENTERS: dict[str, tuple[str, float, float]] = {
+    "adana": ("Adana", 37.00, 35.32),
+    "adiyaman": ("Adıyaman", 37.76, 38.28),
+    "afyonkarahisar": ("Afyonkarahisar", 38.75, 30.54),
+    "afyon": ("Afyonkarahisar", 38.75, 30.54),
+    "agri": ("Ağrı", 39.72, 43.05),
+    "aksaray": ("Aksaray", 38.37, 34.03),
+    "amasya": ("Amasya", 40.65, 35.83),
+    "ankara": ("Ankara", 39.93, 32.85),
+    "antalya": ("Antalya", 36.89, 30.71),
+    "ardahan": ("Ardahan", 41.11, 42.70),
+    "artvin": ("Artvin", 41.18, 41.82),
+    "aydin": ("Aydın", 37.85, 27.84),
+    "balikesir": ("Balıkesir", 39.65, 27.88),
+    "bartin": ("Bartın", 41.63, 32.34),
+    "batman": ("Batman", 37.89, 41.13),
+    "bayburt": ("Bayburt", 40.26, 40.23),
+    "bilecik": ("Bilecik", 40.14, 29.98),
+    "bingol": ("Bingöl", 38.88, 40.50),
+    "bitlis": ("Bitlis", 38.40, 42.11),
+    "bolu": ("Bolu", 40.73, 31.61),
+    "burdur": ("Burdur", 37.72, 30.29),
+    "bursa": ("Bursa", 40.19, 29.06),
+    "canakkale": ("Çanakkale", 40.15, 26.41),
+    "cankiri": ("Çankırı", 40.60, 33.62),
+    "corum": ("Çorum", 40.55, 34.95),
+    "denizli": ("Denizli", 37.78, 29.09),
+    "diyarbakir": ("Diyarbakır", 37.91, 40.24),
+    "duzce": ("Düzce", 40.84, 31.16),
+    "edirne": ("Edirne", 41.68, 26.56),
+    "elazig": ("Elazığ", 38.67, 39.22),
+    "erzincan": ("Erzincan", 39.75, 39.49),
+    "erzurum": ("Erzurum", 39.90, 41.27),
+    "eskisehir": ("Eskişehir", 39.78, 30.52),
+    "gaziantep": ("Gaziantep", 37.07, 37.38),
+    "antep": ("Gaziantep", 37.07, 37.38),
+    "giresun": ("Giresun", 40.91, 38.39),
+    "gumushane": ("Gümüşhane", 40.46, 39.48),
+    "hakkari": ("Hakkari", 37.57, 43.74),
+    "hatay": ("Hatay", 36.20, 36.16),
+    "antakya": ("Hatay (Antakya)", 36.20, 36.16),
+    "iskenderun": ("Hatay (İskenderun)", 36.59, 36.17),
+    "igdir": ("Iğdır", 39.92, 44.04),
+    "isparta": ("Isparta", 37.76, 30.55),
+    "istanbul": ("İstanbul", 41.01, 28.97),
+    "izmir": ("İzmir", 38.42, 27.14),
+    "kahramanmaras": ("Kahramanmaraş", 37.58, 36.93),
+    "maras": ("Kahramanmaraş", 37.58, 36.93),
+    "karabuk": ("Karabük", 41.20, 32.62),
+    "karaman": ("Karaman", 37.18, 33.22),
+    "kars": ("Kars", 40.60, 43.10),
+    "kastamonu": ("Kastamonu", 41.39, 33.78),
+    "kayseri": ("Kayseri", 38.73, 35.48),
+    "kilis": ("Kilis", 36.72, 37.12),
+    "kirikkale": ("Kırıkkale", 39.85, 33.51),
+    "kirklareli": ("Kırklareli", 41.73, 27.22),
+    "kirsehir": ("Kırşehir", 39.15, 34.16),
+    "kocaeli": ("Kocaeli", 40.77, 29.92),
+    "izmit": ("Kocaeli", 40.77, 29.92),
+    "konya": ("Konya", 37.87, 32.49),
+    "kutahya": ("Kütahya", 39.42, 29.98),
+    "malatya": ("Malatya", 38.35, 38.31),
+    "manisa": ("Manisa", 38.61, 27.43),
+    "mardin": ("Mardin", 37.31, 40.73),
+    "mersin": ("Mersin", 36.80, 34.64),
+    "mugla": ("Muğla", 37.21, 28.36),
+    "mus": ("Muş", 38.73, 41.49),
+    "nevsehir": ("Nevşehir", 38.62, 34.71),
+    "nigde": ("Niğde", 37.97, 34.68),
+    "ordu": ("Ordu", 40.98, 37.88),
+    "osmaniye": ("Osmaniye", 37.07, 36.25),
+    "rize": ("Rize", 41.02, 40.52),
+    "sakarya": ("Sakarya", 40.76, 30.40),
+    "adapazari": ("Sakarya", 40.76, 30.40),
+    "samsun": ("Samsun", 41.29, 36.33),
+    "sanliurfa": ("Şanlıurfa", 37.16, 38.79),
+    "urfa": ("Şanlıurfa", 37.16, 38.79),
+    "siirt": ("Siirt", 37.93, 41.94),
+    "sinop": ("Sinop", 42.03, 35.15),
+    "sirnak": ("Şırnak", 37.52, 42.46),
+    "sivas": ("Sivas", 39.75, 37.01),
+    "tekirdag": ("Tekirdağ", 40.98, 27.51),
+    "tokat": ("Tokat", 40.31, 36.55),
+    "trabzon": ("Trabzon", 41.00, 39.72),
+    "tunceli": ("Tunceli", 39.11, 39.55),
+    "usak": ("Uşak", 38.67, 29.41),
+    "van": ("Van", 38.49, 43.38),
+    "yalova": ("Yalova", 40.65, 29.27),
+    "yozgat": ("Yozgat", 39.82, 34.81),
+    "zonguldak": ("Zonguldak", 41.45, 31.79),
+}
+
+MACRO_REGIONS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "marmara": (
+        "Marmara Bölgesi",
+        ("istanbul", "kocaeli", "sakarya", "bursa", "balikesir", "canakkale", "tekirdag", "edirne", "kirklareli", "yalova", "bilecik", "marmara"),
+    ),
+    "ege": (
+        "Ege Bölgesi",
+        ("izmir", "manisa", "aydin", "denizli", "mugla", "usak", "kutahya", "afyon", "ege"),
+    ),
+    "akdeniz": (
+        "Akdeniz Bölgesi",
+        ("antalya", "isparta", "burdur", "mersin", "adana", "hatay", "osmaniye", "kahramanmaras", "akdeniz"),
+    ),
+    "ic anadolu": (
+        "İç Anadolu Bölgesi",
+        ("ankara", "konya", "kayseri", "eskisehir", "sivas", "yozgat", "aksaray", "nigde", "nevsehir", "kirsehir", "kirikkale", "karaman", "cankiri"),
+    ),
+    "karadeniz": (
+        "Karadeniz Bölgesi",
+        ("bolu", "duzce", "zonguldak", "karabuk", "bartin", "kastamonu", "corum", "sinop", "samsun", "amasya", "tokat", "ordu", "giresun", "trabzon", "gumushane", "bayburt", "rize", "artvin", "karadeniz"),
+    ),
+    "dogu anadolu": (
+        "Doğu Anadolu Bölgesi",
+        ("elazig", "malatya", "erzincan", "erzurum", "tunceli", "bingol", "mus", "bitlis", "van", "agri", "kars", "igdir", "ardahan", "hakkari"),
+    ),
+    "guneydogu": (
+        "Güneydoğu Anadolu Bölgesi",
+        ("gaziantep", "adiyaman", "sanliurfa", "diyarbakir", "mardin", "batman", "siirt", "sirnak", "kilis"),
+    ),
+    "guneydogu anadolu": (
+        "Güneydoğu Anadolu Bölgesi",
+        ("gaziantep", "adiyaman", "sanliurfa", "diyarbakir", "mardin", "batman", "siirt", "sirnak", "kilis"),
+    ),
+}
+
+_COORD_PAIR_RE = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$")
+
+
+def normalize_tr(text: str) -> str:
+    """Fold Turkish characters into ASCII lowercase and collapse punctuation."""
+    folded = str(text or "").translate(_TR_FOLD_MAP).lower()
+    cleaned = re.sub(r"[^a-z0-9.,\s-]", " ", folded)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    la1, lo1, la2, lo2 = map(math.radians, (lat1, lon1, lat2, lon2))
+    dlat = la2 - la1
+    dlon = lo2 - lo1
+    a = math.sin(dlat * 0.5) ** 2 + math.cos(la1) * math.cos(la2) * math.sin(dlon * 0.5) ** 2
+    return EARTH_RADIUS_KM * 2.0 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _nearest_nodes(
+    lat: float,
+    lon: float,
+    node_baselines: dict[str, dict],
+    radius_km: float,
+    fallback_radius_km: float,
+    limit: int,
+) -> list[str]:
+    dists: list[tuple[float, str]] = []
+    for key, meta in node_baselines.items():
+        d = _haversine_km(lat, lon, float(meta["lat"]), float(meta["lon"]))
+        dists.append((d, key))
+    dists.sort(key=lambda item: (item[0], item[1]))
+
+    within = [key for d, key in dists if d <= radius_km]
+    if not within:
+        within = [key for d, key in dists if d <= fallback_radius_km]
+    return within[:limit]
+
+
+def resolve_region_nodes(
+    query: str,
+    node_baselines: dict[str, dict],
+    max_nodes: int = 8,
+) -> tuple[str, list[str]]:
+    """Resolve user region query (city, district, macro-region, or lat/lon) into ZMAP node keys."""
+    raw = str(query or "").strip()
+    if not raw or not node_baselines:
+        return raw, []
+
+    # 1. Explicit coordinate pair (lat, lon)
+    coord_match = _COORD_PAIR_RE.match(raw)
+    if coord_match:
+        lat = float(coord_match.group(1))
+        lon = float(coord_match.group(2))
+        if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+            exact_key = f"{lat:.2f},{lon:.2f}"
+            keys = _nearest_nodes(lat, lon, node_baselines, radius_km=75.0, fallback_radius_km=120.0, limit=max_nodes)
+            if exact_key in node_baselines and exact_key not in keys:
+                keys = [exact_key] + keys[: max(0, max_nodes - 1)]
+            elif exact_key in node_baselines and keys[0] != exact_key:
+                keys.remove(exact_key)
+                keys.insert(0, exact_key)
+            return f"{lat:.2f}, {lon:.2f}", keys
+
+    norm_q = normalize_tr(raw)
+    if not norm_q:
+        return raw, []
+
+    # 2. Macro-region lookup
+    if norm_q in MACRO_REGIONS:
+        label, province_tokens = MACRO_REGIONS[norm_q]
+        matched: list[str] = []
+        for key, meta in sorted(node_baselines.items()):
+            hint_norm = normalize_tr(meta.get("location_hint", ""))
+            if any(tok in hint_norm for tok in province_tokens):
+                matched.append(key)
+        macro_cap = max(max_nodes, 25)
+        return label, matched[:macro_cap]
+
+    # 3. Direct normalized substring match on node location_hint
+    direct_matches: list[str] = []
+    for key, meta in sorted(node_baselines.items()):
+        hint_norm = normalize_tr(meta.get("location_hint", ""))
+        if norm_q and norm_q in hint_norm:
+            direct_matches.append(key)
+
+    # 4. Province center lookup / enrichment
+    prov_entry = PROVINCE_CENTERS.get(norm_q)
+    if prov_entry is not None:
+        prov_label, plat, plon = prov_entry
+        nearby = _nearest_nodes(plat, plon, node_baselines, radius_km=75.0, fallback_radius_km=110.0, limit=max_nodes)
+        merged: list[str] = []
+        for k in direct_matches + nearby:
+            if k not in merged:
+                merged.append(k)
+        return prov_label, merged[:max_nodes]
+
+    if direct_matches:
+        return raw, direct_matches[:max_nodes]
+
+    return raw, []
+
+
+def parse_allowed_chat_ids(primary_chat_id: str, extra_csv: str = "") -> set[str]:
+    """Build normalized allow-list of authorized Telegram chat IDs."""
+    ids: set[str] = set()
+    for raw_part in [primary_chat_id] + str(extra_csv or "").split(","):
+        cleaned = str(raw_part or "").strip()
+        if cleaned:
+            ids.add(cleaned)
+    return ids
+
+
+def is_chat_authorized(chat_id: str | int, allowed_ids: set[str]) -> bool:
+    """Return True if chat_id is explicitly listed in non-empty allowed_ids."""
+    if not allowed_ids:
+        return False
+    return str(chat_id).strip() in allowed_ids
+
+
+def format_help_message() -> str:
+    """Return neutral Telegram bot command help text."""
+    return (
+        "📡 <b>Sismik Radar — İstatistiksel Bölge Sorgulama</b>\n\n"
+        "Güncel <b>0.25° ZMAP</b> b-değeri ve son 7/30 gün AFAD aktivitesini sorgulamak için:\n"
+        "• <code>/durum İzmir</code> veya doğrudan <code>İzmir</code>\n"
+        "• <code>/durum Marmara</code> (bölge adı)\n"
+        "• <code>/durum 38.42, 27.14</code> (enlem, boylam)\n"
+        "• <code>/yorum Hatay</code> veya <code>/durum Hatay ai</code> (Gemini yorumlu)\n"
+        "• <code>/ozet</code> (tüm aktif ZMAP gözlem düğümleri)\n"
+        "• <code>/yardim</code> (bu yardım metni)\n\n"
+        "ℹ️ <i>Not: Deprem tahmini veya erken uyarı değil; Faz 2 kalibreli istatistiksel izleme özetidir.</i>"
+    )
+
+
+def _level_badge(level: str) -> str:
+    return {
+        "red": "🔴 Belirgin b-Değeri Düşüşü",
+        "orange": "🟠 Orta Düzey b-Değeri Düşüşü",
+        "yellow": "🟡 Yakın İzleme (Hafif Sapma)",
+        "normal": "🟢 Rutin İzleme (Normal)",
+        "insufficient": "⚪ Yetersiz Güncel Örneklem",
+    }.get(level, "⚪ İstatistiksel Gözlem")
+
+
+def format_active_summary_message(anom_data: dict) -> str:
+    """Format /ozet summary of currently active ZMAP observation nodes."""
+    anoms = list(anom_data.get("anomalies") or [])
+    evaluated = int(anom_data.get("evaluated_nodes") or 0)
+    now_tr = datetime.now(TR_TZ).strftime("%d.%m.%Y %H:%M UTC+3")
+
+    if not anoms:
+        return (
+            "📊 <b>Sismik Radar — Aktif ZMAP Özeti</b>\n\n"
+            f"✅ Değerlendirilen <b>{evaluated}</b> düğüm arasında eşik altı anomali gözlemi bulunmamaktadır.\n"
+            f"🕒 <i>{now_tr}</i>"
+        )
+
+    lines = [
+        f"📊 <b>Aktif ZMAP Gözlem Özeti ({len(anoms)} Düğüm | {evaluated} Değerlendirilen)</b>",
+        "",
+    ]
+    emoji_map = {"red": "🔴", "orange": "🟠", "yellow": "🟡"}
+    for idx, anom in enumerate(anoms[:10], start=1):
+        icon = emoji_map.get(anom.get("alert_level", ""), "🟡")
+        loc = html.escape(str(anom.get("location") or anom.get("grid_key") or "-"))
+        desc = html.escape(str(anom.get("description") or "-"))
+        z_val = anom.get("z_score")
+        z_txt = f"{float(z_val):.2f}" if z_val is not None else "-"
+        obs_tr = html.escape(str(anom.get("observed_since_tr") or "-"))
+        lines.append(f"{idx}. {icon} <b>{loc}</b> — b={desc}, Z={z_txt} (Başlangıç: {obs_tr})")
+
+    if len(anoms) > 10:
+        lines.append(f"\n<i>...ve {len(anoms) - 10} ek gözlem düğümü.</i>")
+
+    lines.append("\n💬 Bölge detayı için <code>/durum ŞehirAdı</code> yazabilirsiniz.")
+    lines.append(f"🕒 <i>{now_tr}</i>")
+    return "\n".join(lines)
+
+
+def format_region_status_message(
+    query_label: str,
+    report: dict,
+    ai_commentary: str | None = None,
+) -> str:
+    """Format neutral statistical regional report for Telegram HTML parse_mode."""
+    safe_label = html.escape(str(query_label or "Bölge"))
+    if not report or not report.get("found") or not report.get("primary_node"):
+        return (
+            f"❓ <b>Bölge Eşleşmedi:</b> {safe_label}\n\n"
+            "İl, ilçe, coğrafi bölge (ör. <code>İzmir</code>, <code>Marmara</code>, <code>Aladağ</code>) "
+            "veya koordinat (<code>38.42, 27.14</code>) yazarak tekrar deneyin."
+        )
+
+    p = report["primary_node"]
+    lvl = str(p.get("alert_level") or "insufficient")
+    badge = _level_badge(lvl)
+    loc = html.escape(str(p.get("location") or p.get("grid_key") or "-"))
+    gk = html.escape(str(p.get("grid_key") or "-"))
+    b_baz = p.get("baseline")
+    mc_val = p.get("mc_fixed")
+
+    lines = [
+        f"📡 <b>Bölge Durumu: {safe_label}</b>",
+        f"🏷️ <b>Durum:</b> {badge}",
+        f"📍 <b>Odak Düğüm:</b> {loc} (<code>{gk}</code> · {int(report.get('node_count') or 1)} eşleşen düğüm)",
+    ]
+
+    if lvl == "insufficient":
+        cnt = int(p.get("sample_count_mc") or 0)
+        lines.append(
+            f"📉 <b>Zemin b / Sabit Mc:</b> {b_baz if b_baz is not None else '-'} / {mc_val if mc_val is not None else '-'}"
+        )
+        lines.append(f"📊 <b>Örneklem (180g):</b> Mc üzeri {cnt}/60 bağımsız olay (b-değeri için yetersiz)")
+    else:
+        desc = html.escape(str(p.get("description") or "-"))
+        n_v = int(p.get("earthquake_count") or 0)
+        span_d = p.get("window_days_span", "-")
+        z_txt = f"{float(p['z_score']):.2f}" if p.get("z_score") is not None else "-"
+        p_txt = f"%{float(p['p_drop']) * 100:.1f}" if p.get("p_drop") is not None else "-"
+        b_pos = p.get("b_positive")
+        b_pos_str = f"{float(b_pos):.2f}" if b_pos is not None else "N/A"
+        stai_txt = "⚠️ STAI şüphesi" if p.get("stai_suspect") else ("✅ Teyitli" if b_pos is not None else "Yetersiz fark")
+
+        lines.append(f"📊 <b>Canlı b-Değeri:</b> {desc} (N={n_v}, {span_d} gün)")
+        lines.append(f"📉 <b>Zemin b / Sabit Mc:</b> {b_baz} / {mc_val}")
+        lines.append(f"📐 <b>Z-Skoru / Gamma P:</b> {z_txt} / {p_txt}")
+        lines.append(f"🧬 <b>b-positive:</b> {b_pos_str} ({stai_txt})")
+
+        if p.get("observed_since_tr"):
+            obs_days = p.get("observed_days")
+            days_txt = f"{obs_days} gün" if obs_days is not None else ""
+            lines.append(f"🕒 <b>Gözlem Başlangıcı:</b> {html.escape(str(p['observed_since_tr']))} ({days_txt})")
+
+    e7 = int(p.get("events_7d") or 0)
+    m7 = float(p.get("max_mag_7d") or 0.0)
+    e30 = int(p.get("events_30d") or 0)
+    m30 = float(p.get("max_mag_30d") or 0.0)
+    lines.append(f"🌐 <b>Son 7 Gün:</b> {e7} olay (Max M{m7:.1f}) | <b>30 Gün:</b> {e30} olay (Max M{m30:.1f})")
+
+    other_nodes = [n for n in (report.get("nodes") or [])[1:4]]
+    if other_nodes:
+        sub_parts = []
+        for n in other_nodes:
+            n_loc = html.escape(str(n.get("location") or n.get("grid_key")))
+            n_z = f"Z={float(n['z_score']):.2f}" if n.get("z_score") is not None else f"N={n.get('sample_count_mc', 0)}/60"
+            sub_parts.append(f"{n_loc} ({n_z})")
+        lines.append("🧭 <b>Yakın Düğümler:</b> " + " · ".join(sub_parts))
+
+    if ai_commentary:
+        safe_ai = html.escape(str(ai_commentary).strip())
+        if len(safe_ai) > 1200:
+            safe_ai = safe_ai[:1197] + "..."
+        lines.append(f"\n🧠 <b>Gemini Sismotektonik Yorum:</b>\n{safe_ai}")
+
+    eval_time = html.escape(str(report.get("evaluated_at_tr") or datetime.now(TR_TZ).isoformat(timespec="seconds")))
+    lines.append(
+        "\nℹ️ <i>İstatistiksel b-değeri izleme özetidir; deprem tahmini veya erken uyarı değildir.</i>"
+        f"\n⏱️ <i>{eval_time}</i>"
+    )
+    return "\n".join(lines)
+
+
+def _strip_bot_mention(cmd_token: str) -> str:
+    return cmd_token.split("@", 1)[0].lower()
+
+
+def handle_telegram_command(
+    text: str,
+    *,
+    node_baselines: dict[str, dict],
+    get_region_report_fn: Callable[[str], tuple[str, dict]],
+    get_active_anomalies_fn: Callable[[], dict],
+    get_ai_commentary_fn: Callable[[dict], str | None] | None = None,
+) -> str:
+    """Pure command router for incoming Telegram messages."""
+    raw = str(text or "").strip()
+    if not raw:
+        return format_help_message()
+
+    parts = raw.split()
+    head = _strip_bot_mention(parts[0]) if parts[0].startswith("/") else ""
+
+    if head in ("/start", "/help", "/yardim"):
+        return format_help_message()
+
+    if head in ("/ozet", "/aktif"):
+        return format_active_summary_message(get_active_anomalies_fn())
+
+    force_ai = False
+    if head in ("/durum", "/bolge", "/risk", "/yorum"):
+        if head == "/yorum":
+            force_ai = True
+        query_tokens = parts[1:]
+    else:
+        query_tokens = parts
+
+    if query_tokens and query_tokens[-1].lower() in ("ai", "gemini", "yorum"):
+        force_ai = True
+        query_tokens = query_tokens[:-1]
+
+    query_str = " ".join(query_tokens).strip()
+    if not query_str:
+        return format_help_message()
+
+    query_label, report = get_region_report_fn(query_str)
+    ai_text: str | None = None
+    primary = report.get("primary_node") if isinstance(report, dict) else None
+    if primary and get_ai_commentary_fn is not None:
+        if force_ai or primary.get("alert_level") in ("yellow", "orange", "red"):
+            try:
+                ai_text = get_ai_commentary_fn(primary)
+            except Exception:
+                ai_text = None
+
+    return format_region_status_message(query_label, report, ai_commentary=ai_text)
+
+
+def send_telegram_message(token: str, chat_id: str | int, message: str) -> bool:
+    """Send an HTML-formatted message to a specific Telegram chat."""
+    if not token or not str(chat_id).strip():
+        return False
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {"chat_id": str(chat_id), "text": message, "parse_mode": "HTML"}
+    try:
+        resp = requests.post(url, data=payload, timeout=10)
+        resp.raise_for_status()
+        return True
+    except Exception as e:
+        print(f"Telegram Yanıt Hatası ({type(e).__name__})")
+        return False
+
+
+def _poll_updates_sync(token: str, offset: int | None) -> list[dict[str, Any]]:
+    url = f"https://api.telegram.org/bot{token}/getUpdates"
+    params: dict[str, Any] = {
+        "timeout": 25,
+        "allowed_updates": '["message"]',
+    }
+    if offset is not None:
+        params["offset"] = offset
+    resp = requests.get(url, params=params, timeout=32)
+    resp.raise_for_status()
+    body = resp.json()
+    if not body.get("ok"):
+        return []
+    return list(body.get("result") or [])
+
+
+async def telegram_polling_loop(
+    token: str,
+    allowed_chat_ids: set[str],
+    command_handler_async: Callable[[str], Awaitable[str]],
+) -> None:
+    """Long-polling loop reading authorized user commands and sending replies."""
+    if not token:
+        return
+
+    print("Telegram komut dinleyicisi başlatıldı (/durum, /ozet, /yardim).")
+    offset: int | None = None
+
+    while True:
+        try:
+            updates = await asyncio.to_thread(_poll_updates_sync, token, offset)
+            for upd in updates:
+                upd_id = int(upd.get("update_id", 0))
+                offset = upd_id + 1
+
+                msg = upd.get("message") or {}
+                text = (msg.get("text") or "").strip()
+                chat = msg.get("chat") or {}
+                chat_id = chat.get("id")
+                if not text or chat_id is None:
+                    continue
+
+                if not is_chat_authorized(chat_id, allowed_chat_ids):
+                    print(f"Telegram yetkisiz sohbet yoksayıldı (chat_id={chat_id}).")
+                    continue
+
+                reply = await command_handler_async(text)
+                if reply:
+                    await asyncio.to_thread(send_telegram_message, token, chat_id, reply)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"Telegram Polling Hatası ({type(e).__name__})")
+            await asyncio.sleep(5)

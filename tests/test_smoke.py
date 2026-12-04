@@ -24,6 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 import api  # noqa: E402
 import catalog_db  # noqa: E402
 import seismic_engine  # noqa: E402
+import telegram_bot  # noqa: E402
 
 
 def _load_module(name: str, file_path: Path):
@@ -384,6 +385,305 @@ class TestHarnessHooks(unittest.TestCase):
                 stop_verify.evaluate_stop({"terminationReason": "NO_TOOL_CALL"}, fake_root, stale_state)["decision"],
                 "allow",
             )
+
+
+class TestTelegramRegionBotOffline(unittest.TestCase):
+    def setUp(self) -> None:
+        self.baselines = {
+            "38.50,27.25": {
+                "node_key": "38.50,27.25",
+                "lat": 38.5,
+                "lon": 27.25,
+                "mc": 1.5,
+                "b_baseline": 1.0,
+                "sigma_baseline": 0.06,
+                "sigma_natural": 0.06,
+                "b_pos_baseline": 1.0,
+                "location_hint": "Bornova (İzmir)",
+            },
+            "37.50,35.25": {
+                "node_key": "37.50,35.25",
+                "lat": 37.5,
+                "lon": 35.25,
+                "mc": 1.5,
+                "b_baseline": 1.05,
+                "sigma_baseline": 0.06,
+                "sigma_natural": 0.06,
+                "b_pos_baseline": 1.05,
+                "location_hint": "Aladağ (Adana)",
+            },
+            "40.75,29.75": {
+                "node_key": "40.75,29.75",
+                "lat": 40.75,
+                "lon": 29.75,
+                "mc": 1.5,
+                "b_baseline": 0.95,
+                "sigma_baseline": 0.06,
+                "sigma_natural": 0.06,
+                "b_pos_baseline": 0.95,
+                "location_hint": "Körfez (Kocaeli)",
+            },
+            "36.25,36.25": {
+                "node_key": "36.25,36.25",
+                "lat": 36.25,
+                "lon": 36.25,
+                "mc": 1.6,
+                "b_baseline": 0.90,
+                "sigma_baseline": 0.06,
+                "sigma_natural": 0.06,
+                "b_pos_baseline": 0.90,
+                "location_hint": "Defne (Hatay)",
+            },
+            "39.00,29.00": {
+                "node_key": "39.00,29.00",
+                "lat": 39.0,
+                "lon": 29.0,
+                "mc": 1.5,
+                "b_baseline": 1.80,
+                "sigma_baseline": 0.06,
+                "sigma_natural": 0.06,
+                "b_pos_baseline": 1.80,
+                "location_hint": "Simav (Kütahya)",
+            },
+        }
+
+    def test_normalize_tr_and_resolve_region_nodes(self) -> None:
+        self.assertEqual(telegram_bot.normalize_tr("İZMİR / Bornova Şube"), "izmir bornova sube")
+        self.assertEqual(telegram_bot.normalize_tr("Aladağ (Çukurova)"), "aladag cukurova")
+
+        lbl_izmir, keys_izmir = telegram_bot.resolve_region_nodes("İzmir", self.baselines)
+        self.assertEqual(lbl_izmir, "İzmir")
+        self.assertIn("38.50,27.25", keys_izmir)
+
+        _, keys_izmir_lower = telegram_bot.resolve_region_nodes("izmir", self.baselines)
+        self.assertEqual(keys_izmir_lower, keys_izmir)
+
+        _, keys_aladag = telegram_bot.resolve_region_nodes("Aladağ", self.baselines)
+        self.assertIn("37.50,35.25", keys_aladag)
+
+        lbl_marmara, keys_marmara = telegram_bot.resolve_region_nodes("Marmara", self.baselines)
+        self.assertEqual(lbl_marmara, "Marmara Bölgesi")
+        self.assertIn("40.75,29.75", keys_marmara)
+
+        lbl_coord, keys_coord = telegram_bot.resolve_region_nodes("39.00, 29.00", self.baselines)
+        self.assertEqual(lbl_coord, "39.00, 29.00")
+        self.assertEqual(keys_coord[0], "39.00,29.00")
+
+        _, keys_unknown = telegram_bot.resolve_region_nodes("Atlantis Okyanusu", self.baselines)
+        self.assertEqual(keys_unknown, [])
+
+    def test_evaluate_region_nodes_states(self) -> None:
+        rng = np.random.default_rng(7)
+        now_utc = datetime(2026, 6, 1, 12, 0, 0)
+        rows = []
+        # 80 synthetic events for Simav (Kütahya) anomaly node (low b ≈ 0.54 vs baseline=1.80)
+        mags_anom = [1.5 + 0.3 * (i % 6) for i in range(80)]
+        for i, mag in enumerate(mags_anom):
+            rows.append(
+                {
+                    "event_id": f"k-{i}",
+                    "latitude": 39.0 + float(rng.uniform(-0.12, 0.12)),
+                    "longitude": 29.0 + float(rng.uniform(-0.12, 0.12)),
+                    "magnitude": round(float(mag), 1),
+                    "location": "Simav (Kütahya)",
+                    "ParsedDate": now_utc - timedelta(days=80 - i),
+                }
+            )
+        # 80 synthetic events for Bornova (İzmir) normal node (high b ≈ 1.74 vs baseline=1.00)
+        mags_norm = [1.5 + 0.1 * (i % 5) for i in range(80)]
+        for i, mag in enumerate(mags_norm):
+            rows.append(
+                {
+                    "event_id": f"i-{i}",
+                    "latitude": 38.5 + float(rng.uniform(-0.12, 0.12)),
+                    "longitude": 27.25 + float(rng.uniform(-0.12, 0.12)),
+                    "magnitude": round(float(mag), 1),
+                    "location": "Bornova (İzmir)",
+                    "ParsedDate": now_utc - timedelta(days=80 - i),
+                }
+            )
+        # Only 5 recent events for Defne (Hatay) -> insufficient sample
+        for i in range(5):
+            rows.append(
+                {
+                    "event_id": f"h-{i}",
+                    "latitude": 36.25,
+                    "longitude": 36.25,
+                    "magnitude": 2.4 + 0.2 * i,
+                    "location": "Defne (Hatay)",
+                    "ParsedDate": now_utc - timedelta(days=2, hours=i),
+                }
+            )
+        df = pd.DataFrame(rows)
+
+        rep_anom = seismic_engine.evaluate_region_nodes(df, self.baselines, ["39.00,29.00"], now_utc=now_utc)
+        self.assertTrue(rep_anom["found"])
+        p_anom = rep_anom["primary_node"]
+        self.assertIn(p_anom["alert_level"], ("yellow", "orange", "red"))
+        self.assertIn("observed_since_tr", p_anom)
+        self.assertGreater(p_anom["events_7d"], 0)
+
+        rep_norm = seismic_engine.evaluate_region_nodes(df, self.baselines, ["38.50,27.25"], now_utc=now_utc)
+        self.assertEqual(rep_norm["primary_node"]["alert_level"], "normal")
+        self.assertGreater(rep_norm["primary_node"]["events_30d"], 0)
+
+        rep_insuff = seismic_engine.evaluate_region_nodes(df, self.baselines, ["36.25,36.25"], now_utc=now_utc)
+        self.assertEqual(rep_insuff["primary_node"]["alert_level"], "insufficient")
+        self.assertEqual(rep_insuff["primary_node"]["events_7d"], 5)
+
+    def test_telegram_commands_and_authorization(self) -> None:
+        allowed = telegram_bot.parse_allowed_chat_ids("111222", "333444, ")
+        self.assertTrue(telegram_bot.is_chat_authorized("111222", allowed))
+        self.assertTrue(telegram_bot.is_chat_authorized(333444, allowed))
+        self.assertFalse(telegram_bot.is_chat_authorized("999999", allowed))
+        self.assertFalse(telegram_bot.is_chat_authorized("111222", set()))
+
+        sample_report_normal = (
+            "İzmir",
+            {
+                "found": True,
+                "evaluated_at_tr": "2026-12-04T14:30:00+03:00",
+                "node_count": 1,
+                "primary_node": {
+                    "location": "Bornova (İzmir)",
+                    "grid_key": "38.50,27.25",
+                    "alert_level": "normal",
+                    "description": "1.02 ±0.08",
+                    "earthquake_count": 60,
+                    "window_days_span": 85.0,
+                    "baseline": 1.0,
+                    "mc_fixed": 1.5,
+                    "z_score": 0.15,
+                    "p_drop": 0.08,
+                    "b_positive": 1.05,
+                    "stai_suspect": False,
+                    "events_7d": 12,
+                    "max_mag_7d": 3.2,
+                    "events_30d": 44,
+                    "max_mag_30d": 3.8,
+                },
+                "nodes": [],
+            },
+        )
+        unmatched_report = ("Atlantis", {"found": False, "node_count": 0, "primary_node": None, "nodes": []})
+
+        def fake_region_fn(q: str):
+            norm = telegram_bot.normalize_tr(q)
+            if norm in ("izmir", "hatay"):
+                return sample_report_normal if norm == "izmir" else ("Hatay", sample_report_normal[1])
+            return unmatched_report
+
+        def fake_anoms_fn():
+            return {
+                "count": 1,
+                "evaluated_nodes": 300,
+                "anomalies": [
+                    {
+                        "alert_level": "orange",
+                        "location": "Simav (Kütahya)",
+                        "description": "0.65 ±0.07",
+                        "z_score": -2.4,
+                        "observed_since_tr": "01.12.2026 10:00",
+                    }
+                ],
+            }
+
+        ai_calls: list[str] = []
+
+        def fake_ai_fn(node: dict) -> str:
+            ai_calls.append(node["grid_key"])
+            return "Özet: Rutin İzleme — Test AI yorumu.\n\nDetay satırı."
+
+        help_txt = telegram_bot.handle_telegram_command(
+            "/start",
+            node_baselines=self.baselines,
+            get_region_report_fn=fake_region_fn,
+            get_active_anomalies_fn=fake_anoms_fn,
+        )
+        self.assertIn("/durum İzmir", help_txt)
+
+        ozet_txt = telegram_bot.handle_telegram_command(
+            "/ozet",
+            node_baselines=self.baselines,
+            get_region_report_fn=fake_region_fn,
+            get_active_anomalies_fn=fake_anoms_fn,
+        )
+        self.assertIn("Simav (Kütahya)", ozet_txt)
+
+        durum_txt = telegram_bot.handle_telegram_command(
+            "/durum@sismikyigit_bot İzmir",
+            node_baselines=self.baselines,
+            get_region_report_fn=fake_region_fn,
+            get_active_anomalies_fn=fake_anoms_fn,
+            get_ai_commentary_fn=fake_ai_fn,
+        )
+        self.assertIn("Bornova (İzmir)", durum_txt)
+        self.assertIn("Rutin İzleme", durum_txt)
+        self.assertEqual(ai_calls, [])
+
+        plain_txt = telegram_bot.handle_telegram_command(
+            "Hatay",
+            node_baselines=self.baselines,
+            get_region_report_fn=fake_region_fn,
+            get_active_anomalies_fn=fake_anoms_fn,
+        )
+        self.assertIn("Bölge Durumu: Hatay", plain_txt)
+
+        ai_txt = telegram_bot.handle_telegram_command(
+            "/yorum İzmir",
+            node_baselines=self.baselines,
+            get_region_report_fn=fake_region_fn,
+            get_active_anomalies_fn=fake_anoms_fn,
+            get_ai_commentary_fn=fake_ai_fn,
+        )
+        self.assertIn("Test AI yorumu", ai_txt)
+        self.assertEqual(ai_calls, ["38.50,27.25"])
+
+        unknown_txt = telegram_bot.handle_telegram_command(
+            "/durum Atlantis",
+            node_baselines=self.baselines,
+            get_region_report_fn=fake_region_fn,
+            get_active_anomalies_fn=fake_anoms_fn,
+        )
+        self.assertIn("Bölge Eşleşmedi", unknown_txt)
+
+    def test_region_status_api_endpoint_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "region_api.db")
+            catalog_db.init_db(db_path)
+            now_utc = datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None)
+            with catalog_db.open_connection(db_path) as conn:
+                catalog_db.upsert_events(
+                    conn,
+                    [
+                        {
+                            "eventID": f"kut-{idx}",
+                            "dt_utc": now_utc - timedelta(days=1, hours=idx),
+                            "latitude": 39.02,
+                            "longitude": 29.02,
+                            "depth": 8.0,
+                            "magnitude": 2.8,
+                            "type": "ML",
+                            "location": "Simav (Kütahya)",
+                        }
+                        for idx in range(3)
+                    ],
+                )
+
+            with (
+                patch.dict(os.environ, {"SISMIK_DB_PATH": db_path, "SISMIK_HARNESS_OFFLINE": "1"}),
+                patch.dict(api.baseline_nodes_025, self.baselines, clear=True),
+            ):
+                client = TestClient(api.app)
+                bad = client.get("/api/region-status")
+                self.assertEqual(bad.status_code, 400)
+
+                resp = client.get("/api/region-status?q=Kütahya")
+                self.assertEqual(resp.status_code, 200)
+                body = resp.json()
+                self.assertTrue(body["found"])
+                self.assertEqual(body["primary_node"]["grid_key"], "39.00,29.00")
+                self.assertEqual(body["primary_node"]["events_7d"], 3)
 
 
 if __name__ == "__main__":

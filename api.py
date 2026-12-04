@@ -19,7 +19,7 @@ import threading
 import time
 
 from dotenv import load_dotenv
-from fastapi import Body, FastAPI, File, Request, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -32,6 +32,7 @@ import uvicorn
 
 import catalog_db
 import seismic_engine
+import telegram_bot
 
 load_dotenv()
 
@@ -366,14 +367,33 @@ async def lifespan(app: FastAPI):
         )
 
     task = asyncio.create_task(background_radar_scan())
+    polling_task = None
+    tg_token = os.getenv("TELEGRAM_TOKEN", TELEGRAM_TOKEN).strip()
+    tg_allowed = telegram_bot.parse_allowed_chat_ids(
+        os.getenv("TELEGRAM_CHAT_ID", CHAT_ID),
+        os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", ""),
+    )
+    if (
+        tg_token
+        and tg_allowed
+        and os.getenv("SISMIK_HARNESS_OFFLINE") != "1"
+        and os.getenv("TELEGRAM_POLLING_ENABLED", "1") != "0"
+    ):
+        polling_task = asyncio.create_task(
+            telegram_bot.telegram_polling_loop(tg_token, tg_allowed, _handle_telegram_command_async)
+        )
     try:
         yield
     finally:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        for bg_task in (polling_task, task):
+            if bg_task is not None:
+                bg_task.cancel()
+        for bg_task in (polling_task, task):
+            if bg_task is not None:
+                try:
+                    await bg_task
+                except asyncio.CancelledError:
+                    pass
 
 
 app = FastAPI(title="Sismik Radar API", lifespan=lifespan)
@@ -554,6 +574,83 @@ def get_live_anomalies():
         _anomalies_cache["monotonic"] = time.monotonic()
         _anomalies_cache["payload"] = payload
         return payload
+
+
+def get_region_status_report(query: str, include_ai: bool = False) -> dict:
+    """Belirli bir şehir, bölge veya koordinat için güncel ZMAP ve 7g/30g aktivite raporunu döndürür."""
+    query_label, node_keys = telegram_bot.resolve_region_nodes(query, baseline_nodes_025)
+    if not node_keys:
+        return {
+            "query": query,
+            "query_label": query_label,
+            "found": False,
+            "node_count": 0,
+            "primary_node": None,
+            "nodes": [],
+            "ai_commentary": None,
+        }
+
+    with catalog_db.open_connection() as conn:
+        df = catalog_db.get_analysis_dataframe(
+            conn,
+            days=DECLUSTER_LOOKBACK_DAYS,
+            polygon_only=True,
+            shallow_only=True,
+        )
+
+    result = seismic_engine.evaluate_region_nodes(
+        df,
+        baseline_nodes_025,
+        node_keys,
+        radius_km=seismic_engine.DEFAULT_RADIUS_KM,
+        n_live=seismic_engine.DEFAULT_N_LIVE,
+        max_window_days=seismic_engine.DEFAULT_MAX_WINDOW_DAYS,
+        now_utc=get_utc_naive_now(),
+    )
+    for node in result.get("nodes", []):
+        node.pop("recent_event_ids", None)
+
+    ai_text: str | None = None
+    primary = result.get("primary_node")
+    if include_ai and primary and os.getenv("SISMIK_HARNESS_OFFLINE") != "1":
+        ai_text = generate_seismic_ai_commentary(primary)
+
+    return {
+        "query": query,
+        "query_label": query_label,
+        **result,
+        "ai_commentary": ai_text,
+    }
+
+
+async def _handle_telegram_command_async(text: str) -> str:
+    def _run() -> str:
+        def _region_fn(q: str) -> tuple[str, dict]:
+            rep = get_region_status_report(q, include_ai=False)
+            return rep.get("query_label", q), rep
+
+        def _ai_fn(node: dict) -> str | None:
+            if os.getenv("SISMIK_HARNESS_OFFLINE") == "1":
+                return None
+            return generate_seismic_ai_commentary(node)
+
+        return telegram_bot.handle_telegram_command(
+            text,
+            node_baselines=baseline_nodes_025,
+            get_region_report_fn=_region_fn,
+            get_active_anomalies_fn=get_live_anomalies,
+            get_ai_commentary_fn=_ai_fn,
+        )
+
+    return await asyncio.to_thread(_run)
+
+
+@app.get("/api/region-status")
+def get_region_status(q: str = "", ai: bool = False):
+    query = (q or "").strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="q parametresi zorunludur (ör. ?q=İzmir).")
+    return get_region_status_report(query, include_ai=ai)
 
 
 @app.get("/api/stats")

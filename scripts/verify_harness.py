@@ -27,6 +27,7 @@ PYTHON_FILES_TO_COMPILE = [
     "api.py",
     "catalog_db.py",
     "seismic_engine.py",
+    "telegram_bot.py",
     "baseline_builder.py",
     "scripts/backfill_afad.py",
     "scripts/build_node_baselines.py",
@@ -41,12 +42,14 @@ ACTIVE_SDK_FILES = [
     "api.py",
     "catalog_db.py",
     "seismic_engine.py",
+    "telegram_bot.py",
 ]
 
 SECRET_SCAN_FILES = [
     "api.py",
     "catalog_db.py",
     "seismic_engine.py",
+    "telegram_bot.py",
     "baseline_builder.py",
     "frontend/index.html",
     "AGENTS.md",
