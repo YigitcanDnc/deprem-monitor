@@ -31,6 +31,7 @@ from sklearn.cluster import DBSCAN
 import uvicorn
 
 import catalog_db
+import historical_memory
 import seismic_engine
 import telegram_bot
 
@@ -44,6 +45,7 @@ PORT = int(os.getenv("PORT", "8000"))
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "http://136.119.216.188:8000").strip()
 GOOGLE_MAPS_API_KEY = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
@@ -99,6 +101,7 @@ _anomalies_cache: dict = {
 last_update: datetime = get_tr_now()
 baseline_nodes_025: dict[str, dict] = {}
 baseline_b_values: dict[str, float] = {}
+historical_major_events: list[dict] = []
 alerted_grids: dict[str, datetime] = {}
 source_status: dict = {
     "afad_source": "afad_apiv2",
@@ -109,8 +112,39 @@ source_status: dict = {
 }
 
 
+def _get_historical_major_events() -> list[dict]:
+    global historical_major_events
+    env_path = os.getenv("SISMIK_HISTORICAL_MAJOR_PATH", "").strip()
+    if env_path:
+        return historical_memory.load_historical_major(env_path)
+    if not historical_major_events:
+        historical_major_events = historical_memory.load_historical_major()
+    return historical_major_events
+
+
+def _attach_historical_context(node: dict) -> dict:
+    lat = node.get("latitude")
+    lon = node.get("longitude")
+    if lat is None or lon is None:
+        node["historical_major_count_50km"] = 0
+        node["historical_major_50km"] = []
+        return node
+    events = _get_historical_major_events()
+    all_nearby = historical_memory.find_nearby_major_earthquakes(
+        float(lat),
+        float(lon),
+        events,
+        radius_km=seismic_engine.DEFAULT_RADIUS_KM,
+        min_magnitude=5.5,
+        limit=None,
+    )
+    node["historical_major_count_50km"] = len(all_nearby)
+    node["historical_major_50km"] = all_nearby[:5]
+    return node
+
+
 def load_baseline_memory() -> None:
-    global baseline_nodes_025, baseline_b_values
+    global baseline_nodes_025, baseline_b_values, historical_major_events
     if os.path.exists("baseline_nodes_025.json"):
         try:
             with open("baseline_nodes_025.json", "r", encoding="utf-8") as f:
@@ -125,6 +159,10 @@ def load_baseline_memory() -> None:
                 baseline_b_values = json.load(f)
         except Exception as e:
             print(f"Eski 0.5° hafıza yüklenirken hata: {e}")
+
+    historical_major_events = historical_memory.load_historical_major()
+    if historical_major_events:
+        print(f"1900–2011 Tarihsel Deprem Hafızası Yüklendi! {len(historical_major_events)} M>=5.5 olay hazır.")
 
 
 def send_telegram_alert(message: str) -> bool:
@@ -148,14 +186,34 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
         return None
     model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-4-hydrogen"
 
+    nearby_hist = anom.get("historical_major_50km")
+    hist_count = anom.get("historical_major_count_50km")
+    if nearby_hist is None and anom.get("latitude") is not None and anom.get("longitude") is not None:
+        all_nearby = historical_memory.find_nearby_major_earthquakes(
+            float(anom["latitude"]),
+            float(anom["longitude"]),
+            _get_historical_major_events(),
+            radius_km=seismic_engine.DEFAULT_RADIUS_KM,
+            min_magnitude=5.5,
+            limit=None,
+        )
+        hist_count = len(all_nearby)
+        nearby_hist = all_nearby[:5]
+    hist_context_str = historical_memory.format_historical_context_for_ai(
+        nearby_hist or [],
+        total_count=hist_count,
+        radius_km=seismic_engine.DEFAULT_RADIUS_KM,
+    )
+
     cache_key = (
-        "v3_short",
+        "v4_hist",
         str(anom.get("grid_key", "")),
         str(anom.get("description", "")),
         str(anom.get("z_score", "")),
         str(anom.get("alert_level", "")),
         bool(anom.get("persistence_confirmed", False)),
         str(anom.get("observed_since_tr", "")),
+        int(hist_count or 0),
     )
     with _ai_cache_lock:
         if cache_key in _ai_cache:
@@ -168,8 +226,9 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
         "1) İlk satırda mutlaka 'Özet:' başlığıyla şu üç seviyeden tam olarak birini seç ve durumu net, "
         "anlaşılır tek bir cümleyle özetle: 'Özet: Rutin İzleme — ...', "
         "'Özet: Yakın İzleme (Orta Sapma) — ...' veya 'Özet: Belirgin b-Değeri Düşüşü — ...'.\n"
-        "2) Özet satırından sonra bir boş satır bırakarak en fazla 2 kısa ve net cümleyle bölgedeki aktif fay kuşağını, güncel b-değeri/Z-skoru/STAI "
-        "teyidini ve gözlem süresini özetle.\n"
+        "2) Özet satırından sonra bir boş satır bırakarak en fazla 2 kısa ve net cümleyle bölgedeki aktif fay kuşağını, "
+        "güncel b-değeri/Z-skoru/STAI teyidini, gözlem süresini ve varsa 50 km içindeki 1900–2011 M≥5.5 tarihsel "
+        "büyük deprem hafızasını özetle.\n"
         "ÖNEMLİ: Yanıtın sonuna veya içine 'bu analiz kesin bir deprem tahmini veya ön-uyarı değildir' benzeri "
         "uyarı/feragat cümlesi KESİNLİKLE ekleme."
     )
@@ -185,6 +244,7 @@ def generate_seismic_ai_commentary(anom: dict) -> str | None:
         f"b-positive: {anom.get('b_positive', '-')} | STAI Şüphesi: {anom.get('stai_suspect', False)}\n"
         f"Örneklem (N_live): {anom.get('earthquake_count', 0)} ({anom.get('window_days_span', '-')} gün) | "
         f"Maksimum Büyüklük: M{anom.get('max_magnitude', 0)}\n"
+        f"{hist_context_str}\n"
         f"Sistem Notu: {anom.get('user_note', '')}"
     )
 
@@ -448,6 +508,7 @@ def health_check():
         "db_stats": db_stats,
         "active_nodes_025": len(baseline_nodes_025),
         "baseline_grids": len(baseline_nodes_025) or len(baseline_b_values),
+        "historical_major_count": len(_get_historical_major_events()),
         "n_live": seismic_engine.DEFAULT_N_LIVE,
         "max_window_days": seismic_engine.DEFAULT_MAX_WINDOW_DAYS,
         "alert_cooldown_hours": ALERT_COOLDOWN_SECONDS // 3600,
@@ -498,6 +559,36 @@ def get_earthquakes(hours: int = 48):
     return {"earthquakes": filtered_eqs}
 
 
+@app.get("/api/historical-major")
+def get_historical_major(
+    min_mag: float = 5.5,
+    lat: float | None = None,
+    lon: float | None = None,
+    radius_km: float = 50.0,
+):
+    """1900–2011 Tarihsel Büyük Deprem Hafızası (canlı b-değeri hesabından bağımsız statik katman)."""
+    events = _get_historical_major_events()
+    if lat is not None and lon is not None:
+        items = historical_memory.find_nearby_major_earthquakes(
+            float(lat),
+            float(lon),
+            events,
+            radius_km=float(radius_km),
+            min_magnitude=float(min_mag),
+            limit=None,
+        )
+    else:
+        items = [dict(ev) for ev in events if float(ev.get("magnitude", 0.0)) >= float(min_mag) - 1e-9]
+        items.sort(key=lambda r: (-float(r["magnitude"]), -int(r["year"]), str(r.get("date", ""))))
+
+    return {
+        "count": len(items),
+        "period": "1900-2011",
+        "min_magnitude": float(min_mag),
+        "earthquakes": items,
+    }
+
+
 def _compute_live_anomalies() -> dict:
     if not baseline_nodes_025:
         return {"count": 0, "evaluated_nodes": 0, "anomalies": []}
@@ -545,6 +636,7 @@ def _compute_live_anomalies() -> dict:
                 anom["persistence_confirmed"] = False
                 anom["new_events_since_trigger"] = 0
                 anom["hours_persisted"] = 0.0
+            _attach_historical_context(anom)
         catalog_db.prune_stale_node_persistence(conn, active_alert_keys)
 
     return {
@@ -609,6 +701,7 @@ def get_region_status_report(query: str, include_ai: bool = False) -> dict:
     )
     for node in result.get("nodes", []):
         node.pop("recent_event_ids", None)
+        _attach_historical_context(node)
 
     ai_text: str | None = None
     primary = result.get("primary_node")
@@ -623,8 +716,20 @@ def get_region_status_report(query: str, include_ai: bool = False) -> dict:
     }
 
 
-async def _handle_telegram_command_async(text: str) -> str:
-    def _run() -> str:
+def _format_tr_display_from_iso(raw_ts: str | None, *, assume_utc: bool = False) -> str:
+    if not raw_ts:
+        return "-"
+    try:
+        dt = datetime.fromisoformat(str(raw_ts).strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC_TZ if assume_utc else TR_TZ)
+        return dt.astimezone(TR_TZ).strftime("%d.%m.%Y %H:%M UTC+3")
+    except ValueError:
+        return str(raw_ts)
+
+
+async def _handle_telegram_command_async(text: str) -> dict:
+    def _run() -> dict:
         def _region_fn(q: str) -> tuple[str, dict]:
             rep = get_region_status_report(q, include_ai=False)
             return rep.get("query_label", q), rep
@@ -634,12 +739,41 @@ async def _handle_telegram_command_async(text: str) -> str:
                 return None
             return generate_seismic_ai_commentary(node)
 
-        return telegram_bot.handle_telegram_command(
+        def _recent_fn(hours: int) -> list[dict]:
+            if os.getenv("SISMIK_HARNESS_OFFLINE") != "1":
+                fetch_live_data(force=True)
+            with catalog_db.open_connection() as conn:
+                return catalog_db.get_recent_earthquakes(conn, hours=hours)
+
+        def _system_status_fn() -> dict:
+            with catalog_db.open_connection() as conn:
+                db_stats = catalog_db.get_db_stats(conn)
+            anom_data = get_live_anomalies()
+            last_fetch_raw = source_status.get("last_fetch_at") or last_update.isoformat()
+            return {
+                "total_events": db_stats.get("total_events", 0),
+                "events_24h": db_stats.get("events_24h", 0),
+                "max_magnitude_24h": db_stats.get("max_magnitude_24h", 0.0),
+                "last_event_tr": _format_tr_display_from_iso(db_stats.get("max_time_utc"), assume_utc=True),
+                "evaluated_nodes": anom_data.get("evaluated_nodes", 0),
+                "active_nodes_025": len(baseline_nodes_025),
+                "active_anomalies": len(anom_data.get("anomalies") or []),
+                "last_fetch_at": _format_tr_display_from_iso(last_fetch_raw, assume_utc=False),
+                "afad_upserted": source_status.get("afad_upserted"),
+                "last_error": source_status.get("last_error"),
+                "gemini_configured": bool(os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()),
+                "gemini_model": os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip() or "gemini-4-hydrogen",
+            }
+
+        return telegram_bot.handle_telegram_command_rich(
             text,
             node_baselines=baseline_nodes_025,
             get_region_report_fn=_region_fn,
             get_active_anomalies_fn=get_live_anomalies,
             get_ai_commentary_fn=_ai_fn,
+            get_recent_earthquakes_fn=_recent_fn,
+            get_system_status_fn=_system_status_fn,
+            public_base_url=os.getenv("PUBLIC_BASE_URL", PUBLIC_BASE_URL).strip(),
         )
 
     return await asyncio.to_thread(_run)

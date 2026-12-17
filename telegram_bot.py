@@ -6,14 +6,27 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import html
+import json
 import math
 import re
 from typing import Any, Awaitable, Callable
+from urllib.parse import urlencode
 
 import requests
 
 TR_TZ = timezone(timedelta(hours=3))
+UTC_TZ = timezone.utc
 EARTH_RADIUS_KM = 6371.0
+
+BOT_COMMANDS: tuple[tuple[str, str], ...] = (
+    ("son", "Anlık son depremler (varsayılan: 10 olay / 24 saat)"),
+    ("enbuyuk", "Son 24 saat / 7 gün en büyük depremler"),
+    ("durum", "Bölge/il/koordinat 0.25° ZMAP b-değeri durumu"),
+    ("yorum", "Bölge durumu + Gemini 4 Hydrogen sismotektonik yorum"),
+    ("ozet", "Tüm aktif ZMAP gözlem düğümleri özeti"),
+    ("sistem", "AFAD katalog, senkronizasyon ve radar sistem durumu"),
+    ("yardim", "Komut listesi ve kullanım örnekleri"),
+)
 
 _TR_FOLD_MAP = str.maketrans({
     "İ": "i",
@@ -283,17 +296,41 @@ def is_chat_authorized(chat_id: str | int, allowed_ids: set[str]) -> bool:
     return str(chat_id).strip() in allowed_ids
 
 
+def register_bot_commands(token: str) -> bool:
+    """Register slash command menu on Telegram (setMyCommands) for chat autocomplete."""
+    clean_token = str(token or "").strip()
+    if not clean_token:
+        return False
+    url = f"https://api.telegram.org/bot{clean_token}/setMyCommands"
+    payload = {
+        "commands": [{"command": cmd, "description": desc} for cmd, desc in BOT_COMMANDS]
+    }
+    try:
+        resp = requests.post(url, json=payload, timeout=10)
+        resp.raise_for_status()
+        body = resp.json()
+        return bool(body.get("ok", True))
+    except Exception as e:
+        print(f"Telegram Komut Menüsü Kayıt Hatası ({type(e).__name__})")
+        return False
+
+
 def format_help_message() -> str:
     """Return neutral Telegram bot command help text."""
     return (
-        "📡 <b>Sismik Radar — İstatistiksel Bölge Sorgulama</b>\n\n"
-        "Güncel <b>0.25° ZMAP</b> b-değeri ve son 7/30 gün AFAD aktivitesini sorgulamak için:\n"
-        "• <code>/durum İzmir</code> veya doğrudan <code>İzmir</code>\n"
-        "• <code>/durum Marmara</code> (bölge adı)\n"
-        "• <code>/durum 38.42, 27.14</code> (enlem, boylam)\n"
-        "• <code>/yorum Hatay</code> veya <code>/durum Hatay ai</code> (Gemini yorumlu)\n"
-        "• <code>/ozet</code> (tüm aktif ZMAP gözlem düğümleri)\n"
-        "• <code>/yardim</code> (bu yardım metni)\n\n"
+        "📡 <b>Sismik Radar — Komut Rehberi</b>\n\n"
+        "<b>Deprem Listeleri (Anlık AFAD):</b>\n"
+        "• <code>/son</code> — Son 24 saatteki son 10 deprem (+ harita butonu)\n"
+        "  <i>Filtreler:</i> <code>/son 5</code>, <code>/son 48s</code>, <code>/son 3g</code>, "
+        "<code>/son M3.5</code>, <code>/son İzmir</code>\n"
+        "• <code>/enbuyuk</code> — En büyük depremler (ör. <code>/enbuyuk 7g M3.0</code>)\n\n"
+        "<b>0.25° ZMAP İstatistiksel Bölge İzleme:</b>\n"
+        "• <code>/durum İzmir</code> veya doğrudan <code>İzmir</code> — Şehir/bölge raporu\n"
+        "• <code>/durum 38.42, 27.14</code> — Koordinata en yakın ZMAP düğümü\n"
+        "• <code>/yorum Hatay</code> veya <code>/durum Hatay ai</code> — Gemini 4 Hydrogen yorumlu\n"
+        "• <code>/ozet</code> — Aktif tüm ZMAP gözlem düğümleri\n"
+        "• <code>/sistem</code> — Katalog, son AFAD senkronizasyonu ve düğüm durumu\n"
+        "• <code>/yardim</code> — Bu komut listesi\n\n"
         "ℹ️ <i>Not: Deprem tahmini veya erken uyarı değil; Faz 2 kalibreli istatistiksel izleme özetidir.</i>"
     )
 
@@ -426,31 +463,366 @@ def format_region_status_message(
     return "\n".join(lines)
 
 
+_RE_INT_TOKEN = re.compile(r"^\d+$")
+_RE_HOURS_TOKEN = re.compile(r"^(\d+)(?:s|h|saat)$", re.IGNORECASE)
+_RE_DAYS_TOKEN = re.compile(r"^(\d+)(?:g|gun|gün|d)$", re.IGNORECASE)
+_RE_MAG_PREFIX_TOKEN = re.compile(r"^m(\d+(?:[.,]\d+)?)$", re.IGNORECASE)
+_RE_MAG_PLUS_TOKEN = re.compile(r"^(\d+(?:[.,]\d+)?)\+$")
+
+
+def parse_recent_args(
+    tokens: list[str],
+    *,
+    default_limit: int = 10,
+    default_hours: int = 24,
+) -> dict[str, Any]:
+    """Parse flexible tokens for /son and /enbuyuk (limit, hours/days, min_mag, region)."""
+    limit = max(1, min(25, int(default_limit)))
+    hours = max(1, min(168, int(default_hours)))
+    min_mag = 0.0
+    region_parts: list[str] = []
+
+    for raw_tok in tokens:
+        tok = str(raw_tok or "").strip()
+        if not tok:
+            continue
+        if _RE_INT_TOKEN.match(tok):
+            limit = max(1, min(25, int(tok)))
+            continue
+        m_hours = _RE_HOURS_TOKEN.match(tok)
+        if m_hours:
+            hours = max(1, min(168, int(m_hours.group(1))))
+            continue
+        m_days = _RE_DAYS_TOKEN.match(tok)
+        if m_days:
+            hours = max(1, min(168, int(m_days.group(1)) * 24))
+            continue
+        m_mag = _RE_MAG_PREFIX_TOKEN.match(tok) or _RE_MAG_PLUS_TOKEN.match(tok)
+        if m_mag:
+            val = float(m_mag.group(1).replace(",", "."))
+            min_mag = max(0.0, min(9.0, val))
+            continue
+        region_parts.append(tok)
+
+    return {
+        "limit": limit,
+        "hours": hours,
+        "min_mag": min_mag,
+        "region_query": " ".join(region_parts).strip(),
+    }
+
+
+def filter_earthquakes_by_region(events: list[dict], region_query: str) -> list[dict]:
+    """Filter earthquake dicts by macro-region, normalized location, or 75 km province radius."""
+    raw_q = str(region_query or "").strip()
+    if not raw_q:
+        return list(events)
+
+    norm_q = normalize_tr(raw_q)
+    if not norm_q:
+        return list(events)
+
+    if norm_q in MACRO_REGIONS:
+        _, province_tokens = MACRO_REGIONS[norm_q]
+        out: list[dict] = []
+        for ev in events:
+            loc_norm = normalize_tr(ev.get("location", ""))
+            if any(tok in loc_norm for tok in province_tokens):
+                out.append(ev)
+        return out
+
+    prov_entry = PROVINCE_CENTERS.get(norm_q)
+    prov_norm = normalize_tr(prov_entry[0].split("(", 1)[0]) if prov_entry else ""
+    out = []
+    for ev in events:
+        loc_norm = normalize_tr(ev.get("location", ""))
+        if norm_q in loc_norm or (prov_norm and prov_norm in loc_norm):
+            out.append(ev)
+            continue
+        if prov_entry is not None:
+            try:
+                lat = float(ev.get("latitude"))
+                lon = float(ev.get("longitude"))
+                if _haversine_km(prov_entry[1], prov_entry[2], lat, lon) <= 75.0:
+                    out.append(ev)
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def build_recent_map_reply_markup(
+    base_url: str,
+    *,
+    limit: int,
+    hours: int,
+    min_mag: float = 0.0,
+    region_query: str = "",
+    sort_mode: str = "time",
+    button_label: str = "🗺️ İnteraktif Haritada Gör",
+) -> dict[str, Any] | None:
+    """Build Telegram inline keyboard markup opening the interactive map in recent focus mode."""
+    clean_base = str(base_url or "").strip().rstrip("/")
+    if not (clean_base.startswith("http://") or clean_base.startswith("https://")):
+        return None
+
+    params: list[tuple[str, str]] = [
+        ("recent", str(int(limit))),
+        ("hours", str(int(hours))),
+    ]
+    if min_mag > 0.0:
+        params.append(("min_mag", f"{float(min_mag):g}"))
+    clean_q = str(region_query or "").strip()
+    if clean_q:
+        params.append(("q", clean_q))
+    if sort_mode == "mag":
+        params.append(("sort", "mag"))
+
+    map_url = f"{clean_base}/?{urlencode(params)}"
+    if clean_base.startswith("https://"):
+        btn: dict[str, Any] = {"text": button_label, "web_app": {"url": map_url}}
+    else:
+        btn = {"text": button_label, "url": map_url}
+    return {"inline_keyboard": [[btn]]}
+
+
+def _format_event_time_tr(ev: dict, *, hours: int) -> str:
+    fmt = "%H:%M" if hours <= 24 else "%d.%m %H:%M"
+    raw_tr = str(ev.get("timestamp") or "").strip()
+    if raw_tr:
+        try:
+            iso_s = raw_tr.replace("Z", "+00:00")
+            dt = datetime.fromisoformat(iso_s)
+            dt_tr = dt.astimezone(TR_TZ) if dt.tzinfo is not None else dt.replace(tzinfo=TR_TZ)
+            return dt_tr.strftime(fmt)
+        except ValueError:
+            pass
+    raw_utc = str(ev.get("timestamp_utc") or "").strip()
+    if raw_utc:
+        try:
+            iso_u = raw_utc.replace("Z", "+00:00")
+            dt = datetime.fromisoformat(iso_u)
+            dt_tr = dt.astimezone(TR_TZ) if dt.tzinfo is not None else dt.replace(tzinfo=UTC_TZ).astimezone(TR_TZ)
+            return dt_tr.strftime(fmt)
+        except ValueError:
+            pass
+    return "-"
+
+
+def _mag_emoji(mag: float) -> str:
+    if mag >= 5.0:
+        return "🔴"
+    if mag >= 4.0:
+        return "🟠"
+    if mag >= 3.0:
+        return "🟡"
+    return "⚪"
+
+
+def format_recent_earthquakes_message(
+    events: list[dict],
+    *,
+    limit: int,
+    hours: int,
+    min_mag: float = 0.0,
+    region_query: str = "",
+    total_matched: int | None = None,
+    synced_at_tr: str | None = None,
+    title_override: str | None = None,
+) -> str:
+    """Format recent or largest AFAD earthquakes list for Telegram HTML parse_mode."""
+    filter_parts = [f"Son {int(hours)} saat"]
+    if min_mag > 0.0:
+        filter_parts.append(f"M≥{float(min_mag):.1f}")
+    clean_region = str(region_query or "").strip()
+    if clean_region:
+        filter_parts.append(html.escape(clean_region))
+    scope_desc = " · ".join(filter_parts)
+
+    heading = html.escape(title_override) if title_override else f"Son {int(limit)} Deprem"
+    sync_label = html.escape(synced_at_tr or datetime.now(TR_TZ).strftime("%d.%m.%Y %H:%M UTC+3"))
+
+    if not events:
+        return (
+            f"🌋 <b>Sismik Radar — {heading}</b>\n"
+            f"🔎 <i>Filtre: {scope_desc}</i>\n\n"
+            "Bu filtrelerle eşleşen güncel AFAD depremi bulunamadı.\n"
+            f"🕒 <i>Güncel senkronizasyon: {sync_label}</i>"
+        )
+
+    lines = [
+        f"🌋 <b>Sismik Radar — {heading}</b>",
+        f"🔎 <i>Filtre: {scope_desc} (Gösterilen: {len(events)}"
+        + (f" / Toplam: {int(total_matched)}" if total_matched is not None else "")
+        + ")</i>",
+        "",
+    ]
+
+    for idx, ev in enumerate(events, start=1):
+        mag = float(ev.get("magnitude") or 0.0)
+        depth = float(ev.get("depth") or 0.0)
+        loc = html.escape(str(ev.get("location") or "Bilinmeyen Konum"))
+        t_str = _format_event_time_tr(ev, hours=hours)
+        icon = _mag_emoji(mag)
+
+        map_link = ""
+        try:
+            lat = float(ev["latitude"])
+            lon = float(ev["longitude"])
+            map_link = f' · <a href="https://maps.google.com/?q={lat:.4f},{lon:.4f}">Harita</a>'
+        except (KeyError, TypeError, ValueError):
+            pass
+
+        lines.append(
+            f"{idx}. {icon} <b>M{mag:.1f}</b> · {loc}\n"
+            f"    🕒 {t_str} | 📏 {depth:.1f} km{map_link}"
+        )
+
+    lines.append(
+        "\nℹ️ <i>AFAD anlık kataloğundan derlenmiştir.</i>"
+        f"\n⏱️ <i>{sync_label}</i>"
+    )
+    return "\n".join(lines)
+
+
+def format_system_status_message(status: dict[str, Any]) -> str:
+    """Format /sistem health, catalog, and ZMAP node status summary."""
+    total_events = int(status.get("total_events") or 0)
+    events_24h = int(status.get("events_24h") or 0)
+    max_mag_24h = float(status.get("max_magnitude_24h") or 0.0)
+    last_ev_tr = html.escape(str(status.get("last_event_tr") or "-"))
+    eval_nodes = int(status.get("evaluated_nodes") or 0)
+    total_nodes = int(status.get("active_nodes_025") or 0)
+    active_anoms = int(status.get("active_anomalies") or 0)
+    last_sync = html.escape(str(status.get("last_fetch_at") or "-"))
+    afad_upserted = status.get("afad_upserted")
+    upserted_txt = f" (+{int(afad_upserted)} güncel)" if afad_upserted is not None else ""
+    last_err = status.get("last_error")
+    gemini_ok = bool(status.get("gemini_configured"))
+    gemini_model = html.escape(str(status.get("gemini_model") or "gemini-4-hydrogen"))
+
+    lines = [
+        "🩺 <b>Sismik Radar — Sistem &amp; Katalog Durumu</b>",
+        "",
+        f"🗄️ <b>AFAD Kataloğu:</b> {total_events:,} olay",
+        f"🌋 <b>Son 24 Saat:</b> {events_24h} olay (Max M{max_mag_24h:.1f})",
+        f"🕒 <b>Son Olay Zamanı:</b> {last_ev_tr}",
+        f"📡 <b>ZMAP Düğümleri:</b> {eval_nodes} / {total_nodes} değerlendirilen | {active_anoms} gözlem",
+        f"🔄 <b>Son Senkronizasyon:</b> {last_sync}{upserted_txt}",
+        f"🧠 <b>AI Yorum:</b> {'✅ Aktif' if gemini_ok else '⚪ Anahtar tanımlı değil'} (<code>{gemini_model}</code>)",
+    ]
+    if last_err:
+        lines.append(f"⚠️ <b>Kaynak Notu:</b> {html.escape(str(last_err))}")
+    lines.append(
+        "\nℹ️ <i>İstatistiksel b-değeri izleme ve katalog sağlığı özetidir.</i>"
+    )
+    return "\n".join(lines)
+
+
 def _strip_bot_mention(cmd_token: str) -> str:
     return cmd_token.split("@", 1)[0].lower()
 
 
-def handle_telegram_command(
+def handle_telegram_command_rich(
     text: str,
     *,
     node_baselines: dict[str, dict],
     get_region_report_fn: Callable[[str], tuple[str, dict]],
     get_active_anomalies_fn: Callable[[], dict],
     get_ai_commentary_fn: Callable[[dict], str | None] | None = None,
-) -> str:
-    """Pure command router for incoming Telegram messages."""
+    get_recent_earthquakes_fn: Callable[[int], list[dict]] | None = None,
+    get_system_status_fn: Callable[[], dict[str, Any]] | None = None,
+    public_base_url: str = "",
+) -> dict[str, Any]:
+    """Rich command router returning {'text': str, 'reply_markup': dict | None}."""
     raw = str(text or "").strip()
     if not raw:
-        return format_help_message()
+        return {"text": format_help_message(), "reply_markup": None}
 
     parts = raw.split()
     head = _strip_bot_mention(parts[0]) if parts[0].startswith("/") else ""
 
     if head in ("/start", "/help", "/yardim"):
-        return format_help_message()
+        return {"text": format_help_message(), "reply_markup": None}
 
     if head in ("/ozet", "/aktif"):
-        return format_active_summary_message(get_active_anomalies_fn())
+        return {"text": format_active_summary_message(get_active_anomalies_fn()), "reply_markup": None}
+
+    if head in ("/sistem", "/saglik", "/status"):
+        if get_system_status_fn is None:
+            return {
+                "text": "⚠️ Sistem durumu şu anda kullanılamıyor.",
+                "reply_markup": None,
+            }
+        return {"text": format_system_status_message(get_system_status_fn()), "reply_markup": None}
+
+    if head in ("/son", "/sondepremler", "/depremler", "/enbuyuk", "/pik", "/buyuk"):
+        is_largest = head in ("/enbuyuk", "/pik", "/buyuk")
+        parsed = parse_recent_args(
+            parts[1:],
+            default_limit=5 if is_largest else 10,
+            default_hours=24,
+        )
+        limit = parsed["limit"]
+        hours = parsed["hours"]
+        min_mag = parsed["min_mag"]
+        region_query = parsed["region_query"]
+
+        if get_recent_earthquakes_fn is None:
+            return {
+                "text": "⚠️ Anlık deprem sorgusu şu anda yapılandırılmamış.",
+                "reply_markup": None,
+            }
+
+        events = list(get_recent_earthquakes_fn(hours) or [])
+        if min_mag > 0.0:
+            events = [ev for ev in events if float(ev.get("magnitude") or 0.0) >= min_mag - 1e-9]
+        if region_query:
+            events = filter_earthquakes_by_region(events, region_query)
+
+        if is_largest:
+            events.sort(
+                key=lambda ev: (
+                    -float(ev.get("magnitude") or 0.0),
+                    str(ev.get("timestamp_utc") or ev.get("timestamp") or ""),
+                )
+            )
+            title = f"En Büyük {limit} Deprem"
+            sort_mode = "mag"
+            btn_label = f"🗺️ En Büyük {len(events[:limit])} Depremi Haritada Gör"
+        else:
+            events.sort(
+                key=lambda ev: str(ev.get("timestamp_utc") or ev.get("timestamp") or ""),
+                reverse=True,
+            )
+            title = f"Son {limit} Deprem"
+            sort_mode = "time"
+            btn_label = f"🗺️ Son {len(events[:limit])} Depremi Haritada Gör"
+
+        total_matched = len(events)
+        selected = events[:limit]
+        msg_text = format_recent_earthquakes_message(
+            selected,
+            limit=limit,
+            hours=hours,
+            min_mag=min_mag,
+            region_query=region_query,
+            total_matched=total_matched,
+            title_override=title,
+        )
+        reply_markup = (
+            build_recent_map_reply_markup(
+                public_base_url,
+                limit=limit,
+                hours=hours,
+                min_mag=min_mag,
+                region_query=region_query,
+                sort_mode=sort_mode,
+                button_label=btn_label if selected else "🗺️ İnteraktif Haritada Gör",
+            )
+            if selected
+            else None
+        )
+        return {"text": msg_text, "reply_markup": reply_markup}
 
     force_ai = False
     if head in ("/durum", "/bolge", "/risk", "/yorum"):
@@ -466,7 +838,7 @@ def handle_telegram_command(
 
     query_str = " ".join(query_tokens).strip()
     if not query_str:
-        return format_help_message()
+        return {"text": format_help_message(), "reply_markup": None}
 
     query_label, report = get_region_report_fn(query_str)
     ai_text: str | None = None
@@ -478,15 +850,55 @@ def handle_telegram_command(
             except Exception:
                 ai_text = None
 
-    return format_region_status_message(query_label, report, ai_commentary=ai_text)
+    return {
+        "text": format_region_status_message(query_label, report, ai_commentary=ai_text),
+        "reply_markup": None,
+    }
 
 
-def send_telegram_message(token: str, chat_id: str | int, message: str) -> bool:
-    """Send an HTML-formatted message to a specific Telegram chat."""
+def handle_telegram_command(
+    text: str,
+    *,
+    node_baselines: dict[str, dict],
+    get_region_report_fn: Callable[[str], tuple[str, dict]],
+    get_active_anomalies_fn: Callable[[], dict],
+    get_ai_commentary_fn: Callable[[dict], str | None] | None = None,
+    get_recent_earthquakes_fn: Callable[[int], list[dict]] | None = None,
+    get_system_status_fn: Callable[[], dict[str, Any]] | None = None,
+    public_base_url: str = "",
+) -> str:
+    """Pure command router for incoming Telegram messages (text-only wrapper)."""
+    result = handle_telegram_command_rich(
+        text,
+        node_baselines=node_baselines,
+        get_region_report_fn=get_region_report_fn,
+        get_active_anomalies_fn=get_active_anomalies_fn,
+        get_ai_commentary_fn=get_ai_commentary_fn,
+        get_recent_earthquakes_fn=get_recent_earthquakes_fn,
+        get_system_status_fn=get_system_status_fn,
+        public_base_url=public_base_url,
+    )
+    return str(result.get("text") or "")
+
+
+def send_telegram_message(
+    token: str,
+    chat_id: str | int,
+    message: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> bool:
+    """Send an HTML-formatted message (with optional inline keyboard) to a Telegram chat."""
     if not token or not str(chat_id).strip():
         return False
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {"chat_id": str(chat_id), "text": message, "parse_mode": "HTML"}
+    payload: dict[str, Any] = {
+        "chat_id": str(chat_id),
+        "text": message,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": "true",
+    }
+    if reply_markup is not None:
+        payload["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
     try:
         resp = requests.post(url, data=payload, timeout=10)
         resp.raise_for_status()
@@ -515,13 +927,14 @@ def _poll_updates_sync(token: str, offset: int | None) -> list[dict[str, Any]]:
 async def telegram_polling_loop(
     token: str,
     allowed_chat_ids: set[str],
-    command_handler_async: Callable[[str], Awaitable[str]],
+    command_handler_async: Callable[[str], Awaitable[str | dict[str, Any]]],
 ) -> None:
     """Long-polling loop reading authorized user commands and sending replies."""
     if not token:
         return
 
-    print("Telegram komut dinleyicisi başlatıldı (/durum, /ozet, /yardim).")
+    await asyncio.to_thread(register_bot_commands, token)
+    print("Telegram komut dinleyicisi başlatıldı (/son, /enbuyuk, /durum, /yorum, /ozet, /sistem, /yardim).")
     offset: int | None = None
 
     while True:
@@ -543,8 +956,14 @@ async def telegram_polling_loop(
                     continue
 
                 reply = await command_handler_async(text)
-                if reply:
-                    await asyncio.to_thread(send_telegram_message, token, chat_id, reply)
+                if isinstance(reply, dict):
+                    reply_text = str(reply.get("text") or "").strip()
+                    reply_markup = reply.get("reply_markup")
+                else:
+                    reply_text = str(reply or "").strip()
+                    reply_markup = None
+                if reply_text:
+                    await asyncio.to_thread(send_telegram_message, token, chat_id, reply_text, reply_markup)
         except asyncio.CancelledError:
             raise
         except Exception as e:

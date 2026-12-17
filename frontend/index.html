@@ -63,6 +63,10 @@
         .afad-link { display: inline-block; margin-top: 8px; font-size: 12px; color: #60a5fa; text-decoration: none; font-weight: 500; padding: 4px 0; }
         .afad-link:hover { color: #93c5fd; text-decoration: underline; }
         .date-range-box { margin-top: 10px; padding: 8px; background: #0d1117; border-radius: 6px; border: 1px dashed #2563eb; font-size: 12px; color: #4ade80; display: none; line-height: 1.4; }
+        .recent-focus-banner { display: none; margin-bottom: 10px; padding: 8px 10px; border-radius: 6px; background: rgba(37, 99, 235, 0.16); border: 1px solid #3b82f6; color: #dbeafe; font-size: 12px; line-height: 1.45; }
+        .recent-focus-banner-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .recent-clear-btn { background: #1e293b; color: #93c5fd; border: 1px solid #3b82f6; padding: 4px 8px; border-radius: 5px; font-size: 11px; font-weight: 600; cursor: pointer; }
+        .recent-clear-btn:hover { background: #2563eb; color: #ffffff; }
         .map-fallback-notice { display: none; padding: 16px; margin: 12px; border-radius: 8px; background: #1f2937; border: 1px solid #f59e0b; color: #fde68a; font-size: 13px; line-height: 1.5; }
 
         @media (max-width: 960px) {
@@ -120,6 +124,10 @@
             <input type="checkbox" id="showPlates" onchange="togglePlates()">
             <label for="showPlates">Tektonik Plakalar</label>
         </div>
+        <div class="checkbox-group">
+            <input type="checkbox" id="showHistoricalMajor" onchange="toggleHistoricalMajor()">
+            <label for="showHistoricalMajor">Tarihsel M≥5.5 (1900–2011)</label>
+        </div>
     </nav>
 
     <main id="mainContainer">
@@ -150,6 +158,7 @@
 
             <section id="topSection" class="panel-section" aria-labelledby="topHeading">
                 <h2 id="topHeading">🔥 En Büyük 5 Deprem</h2>
+                <div id="recentFocusBanner" class="recent-focus-banner" role="status" aria-live="polite"></div>
                 <div id="topEarthquakes">
                     <p style="color: #94a3b8; font-size: 0.85em;">Yükleniyor...</p>
                 </div>
@@ -191,11 +200,113 @@
         let faultLinesTurkeyLoaded = false;
         let faultLinesGlobalLoaded = false;
         let tectonicPlatesLoaded = false;
+        let historicalMajorLoaded = false;
+        let historicalMajorLoading = false;
+        let historicalMajorMarkers = [];
         let windowFaultDataLayerTurkey = null;
         let cachedGemFaultsPromise = null;
         let CanvasHeatmapOverlay = null;
         let isHistoricalMode = false;
+        let recentFocusConfig = null;
+        let recentBoundsFitted = false;
         window._aiClusterRegistry = window._aiClusterRegistry || {};
+
+        const MACRO_REGION_TOKENS = {
+            'marmara': ['istanbul', 'kocaeli', 'sakarya', 'bursa', 'balikesir', 'canakkale', 'tekirdag', 'edirne', 'kirklareli', 'yalova', 'bilecik', 'marmara'],
+            'ege': ['izmir', 'manisa', 'aydin', 'denizli', 'mugla', 'usak', 'kutahya', 'afyon', 'ege'],
+            'akdeniz': ['antalya', 'isparta', 'burdur', 'mersin', 'adana', 'hatay', 'osmaniye', 'kahramanmaras', 'akdeniz'],
+            'ic anadolu': ['ankara', 'konya', 'kayseri', 'eskisehir', 'sivas', 'yozgat', 'aksaray', 'nigde', 'nevsehir', 'kirsehir', 'kirikkale', 'karaman', 'cankiri'],
+            'karadeniz': ['bolu', 'duzce', 'zonguldak', 'karabuk', 'bartin', 'kastamonu', 'corum', 'sinop', 'samsun', 'amasya', 'tokat', 'ordu', 'giresun', 'trabzon', 'gumushane', 'bayburt', 'rize', 'artvin', 'karadeniz'],
+            'dogu anadolu': ['elazig', 'malatya', 'erzincan', 'erzurum', 'tunceli', 'bingol', 'mus', 'bitlis', 'van', 'agri', 'kars', 'igdir', 'ardahan', 'hakkari'],
+            'guneydogu': ['gaziantep', 'adiyaman', 'sanliurfa', 'diyarbakir', 'mardin', 'batman', 'siirt', 'sirnak', 'kilis'],
+            'guneydogu anadolu': ['gaziantep', 'adiyaman', 'sanliurfa', 'diyarbakir', 'mardin', 'batman', 'siirt', 'sirnak', 'kilis']
+        };
+
+        function normalizeTr(value) {
+            return String(value ?? '')
+                .replace(/[İI]/g, 'i')
+                .replace(/ı/g, 'i')
+                .replace(/[Şş]/g, 's')
+                .replace(/[Ğğ]/g, 'g')
+                .replace(/[Üü]/g, 'u')
+                .replace(/[Öö]/g, 'o')
+                .replace(/[Çç]/g, 'c')
+                .replace(/[Ââ]/g, 'a')
+                .replace(/[Îî]/g, 'i')
+                .replace(/[Ûû]/g, 'u')
+                .toLowerCase()
+                .replace(/[^a-z0-9.,\s-]/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
+        function matchesRecentRegion(eq, query) {
+            const normQ = normalizeTr(query);
+            if (!normQ) return true;
+            const locNorm = normalizeTr(eq.location || '');
+            const macro = MACRO_REGION_TOKENS[normQ];
+            if (macro) {
+                return macro.some(tok => locNorm.includes(tok));
+            }
+            return locNorm.includes(normQ);
+        }
+
+        function ensureTimeFilterOption(hours) {
+            const selectEl = document.getElementById('timeFilter');
+            if (!selectEl) return;
+            const targetVal = String(hours);
+            let exists = Array.from(selectEl.options).some(opt => opt.value === targetVal);
+            if (!exists) {
+                const opt = document.createElement('option');
+                opt.value = targetVal;
+                opt.textContent = `Son ${hours} Saat`;
+                selectEl.appendChild(opt);
+            }
+            selectEl.value = targetVal;
+        }
+
+        function parseRecentFocusFromUrl() {
+            const params = new URLSearchParams(window.location.search);
+            const rawRecent = params.get('recent');
+            if (!rawRecent) return null;
+            const parsedLimit = parseInt(rawRecent, 10);
+            if (isNaN(parsedLimit) || parsedLimit <= 0) return null;
+
+            const limit = Math.max(1, Math.min(25, parsedLimit));
+            const rawHours = parseInt(params.get('hours') || '24', 10);
+            const hours = Math.max(1, Math.min(168, isNaN(rawHours) ? 24 : rawHours));
+            const rawMag = parseFloat(params.get('min_mag') || '0');
+            const minMag = Math.max(0, Math.min(9, isNaN(rawMag) ? 0 : rawMag));
+            const query = String(params.get('q') || '').trim();
+            const sort = params.get('sort') === 'mag' ? 'mag' : 'time';
+
+            recentFocusConfig = { limit, hours, minMag, query, sort };
+            recentBoundsFitted = false;
+
+            const magInput = document.getElementById('magFilter');
+            if (magInput) magInput.value = String(minMag);
+            ensureTimeFilterOption(hours);
+            return recentFocusConfig;
+        }
+
+        function clearRecentFocusMode() {
+            recentFocusConfig = null;
+            recentBoundsFitted = false;
+            const magInput = document.getElementById('magFilter');
+            if (magInput) magInput.value = '2.5';
+            const timeEl = document.getElementById('timeFilter');
+            if (timeEl) timeEl.value = '48';
+            if (window.history && window.history.replaceState) {
+                window.history.replaceState(null, '', window.location.pathname);
+            }
+            if (map) {
+                map.setCenter({ lat: 39.0, lng: 35.0 });
+                map.setZoom(6);
+            }
+            onTimeFilterChange();
+        }
+
+        parseRecentFocusFromUrl();
 
         function escapeHtml(value) {
             return String(value ?? '')
@@ -457,12 +568,56 @@
                 const cutoff = new Date(Date.now() - hours * 60 * 60 * 1000);
                 filtered = filtered.filter(eq => parseEqTimestamp(eq.timestamp) >= cutoff);
             }
+
+            if (recentFocusConfig && !isHistoricalMode) {
+                if (recentFocusConfig.query) {
+                    filtered = filtered.filter(eq => matchesRecentRegion(eq, recentFocusConfig.query));
+                }
+                if (recentFocusConfig.sort === 'mag') {
+                    filtered.sort((a, b) => Number(b.magnitude) - Number(a.magnitude));
+                } else {
+                    filtered.sort((a, b) => parseEqTimestamp(b.timestamp) - parseEqTimestamp(a.timestamp));
+                }
+                filtered = filtered.slice(0, recentFocusConfig.limit);
+            }
             return filtered;
         }
 
         function updateTopEarthquakes(sourceList) {
             const list = Array.isArray(sourceList) ? sourceList : allEarthquakes;
-            const sorted = [...list].sort((a, b) => Number(b.magnitude) - Number(a.magnitude)).slice(0, 5);
+            const isRecentMode = Boolean(recentFocusConfig && !isHistoricalMode);
+            const headingEl = document.getElementById('topHeading');
+            const bannerEl = document.getElementById('recentFocusBanner');
+
+            let sorted;
+            if (isRecentMode) {
+                sorted = list.slice(0, recentFocusConfig.limit);
+                if (headingEl) {
+                    headingEl.textContent = recentFocusConfig.sort === 'mag'
+                        ? `🔥 Odak: En Büyük ${recentFocusConfig.limit} Deprem`
+                        : `🌋 Odak: Son ${recentFocusConfig.limit} Deprem`;
+                }
+                if (bannerEl) {
+                    const scopeParts = [`${recentFocusConfig.hours}s`];
+                    if (recentFocusConfig.minMag > 0) scopeParts.push(`M≥${recentFocusConfig.minMag.toFixed(1)}`);
+                    if (recentFocusConfig.query) scopeParts.push(escapeHtml(recentFocusConfig.query));
+                    bannerEl.innerHTML = `
+                        <div class="recent-focus-banner-row">
+                            <span>📡 <strong>Telegram Odak Modu</strong> (${scopeParts.join(' · ')})</span>
+                            <button type="button" class="recent-clear-btn" onclick="clearRecentFocusMode()">Tümünü Göster</button>
+                        </div>
+                    `;
+                    bannerEl.style.display = 'block';
+                }
+            } else {
+                sorted = [...list].sort((a, b) => Number(b.magnitude) - Number(a.magnitude)).slice(0, 5);
+                if (headingEl) headingEl.textContent = '🔥 En Büyük 5 Deprem';
+                if (bannerEl) {
+                    bannerEl.style.display = 'none';
+                    bannerEl.innerHTML = '';
+                }
+            }
+
             topEarthquakesCache = sorted;
             const container = document.getElementById('topEarthquakes');
             if (sorted.length === 0) {
@@ -474,9 +629,10 @@
                 const magClass = magVal >= 5 ? 'mag-high' : magVal >= 4 ? 'mag-medium' : 'mag-low';
                 const eqTime = parseEqTimestamp(eq.timestamp);
                 const locText = escapeHtml(String(eq.location || 'Bilinmiyor'));
+                const rankPrefix = isRecentMode ? `#${idx + 1} · ` : '';
                 return `
                     <button type="button" class="earthquake-item ${magClass}" onclick="focusEarthquake(${idx})">
-                        <div class="eq-magnitude">M${magVal.toFixed(1)}</div>
+                        <div class="eq-magnitude">${rankPrefix}M${magVal.toFixed(1)}</div>
                         <div class="eq-location">${locText}</div>
                         <div class="eq-time">${!isNaN(eqTime.getTime()) ? escapeHtml(eqTime.toLocaleString('tr-TR')) : '-'}</div>
                     </button>
@@ -567,24 +723,42 @@
             markerEntries = [];
 
             const filtered = Array.isArray(filteredList) ? filteredList : getFilteredEarthquakes();
+            const isRecentMode = Boolean(recentFocusConfig && !isHistoricalMode);
             const maxEq = filtered.reduce((max, eq) => eq.magnitude > max.magnitude ? eq : max, filtered[0] || { magnitude: 0 });
-            filtered.forEach(eq => {
+            const bounds = isRecentMode && window.google && google.maps ? new google.maps.LatLngBounds() : null;
+
+            filtered.forEach((eq, idx) => {
                 const magVal = Number(eq.magnitude || 0);
                 const color = getMagnitudeColor(magVal);
                 const isLargest = eq === maxEq;
-                const marker = new google.maps.Marker({
-                    position: { lat: Number(eq.latitude), lng: Number(eq.longitude) },
+                const latNum = Number(eq.latitude);
+                const lngNum = Number(eq.longitude);
+                const markerOpts = {
+                    position: { lat: latNum, lng: lngNum },
                     map: map,
                     icon: {
                         path: google.maps.SymbolPath.CIRCLE,
-                        scale: Math.max(magVal * 2.5, 5),
+                        scale: isRecentMode ? Math.max(magVal * 3.0, 11) : Math.max(magVal * 2.5, 5),
                         fillColor: color,
-                        fillOpacity: 0.85,
+                        fillOpacity: isRecentMode ? 0.92 : 0.85,
                         strokeColor: '#ffffff',
                         strokeWeight: isLargest ? 3 : 2
                     },
-                    title: 'Büyüklük ' + magVal.toFixed(1) + ' - ' + String(eq.location || '')
-                });
+                    title: (isRecentMode ? `#${idx + 1} ` : '') + 'Büyüklük ' + magVal.toFixed(1) + ' - ' + String(eq.location || '')
+                };
+                if (isRecentMode) {
+                    markerOpts.label = {
+                        text: String(idx + 1),
+                        color: '#ffffff',
+                        fontSize: '11px',
+                        fontWeight: 'bold'
+                    };
+                    markerOpts.zIndex = 1000 - idx;
+                    if (bounds && !isNaN(latNum) && !isNaN(lngNum)) {
+                        bounds.extend({ lat: latNum, lng: lngNum });
+                    }
+                }
+                const marker = new google.maps.Marker(markerOpts);
 
                 const infoWindow = new google.maps.InfoWindow({
                     content: buildEarthquakeInfoHtml(eq)
@@ -598,6 +772,19 @@
                 markers.push(marker);
                 markerEntries.push({ eq, marker, infoWindow });
             });
+
+            if (isRecentMode && !recentBoundsFitted && filtered.length > 0 && bounds && map) {
+                recentBoundsFitted = true;
+                if (filtered.length === 1) {
+                    map.setCenter(bounds.getCenter());
+                    map.setZoom(9);
+                } else {
+                    map.fitBounds(bounds, { top: 48, right: 48, bottom: 48, left: 48 });
+                    google.maps.event.addListenerOnce(map, 'bounds_changed', () => {
+                        if (map.getZoom() > 10) map.setZoom(10);
+                    });
+                }
+            }
         }
 
         function showHeatmap(filteredList) {
@@ -645,6 +832,22 @@
             const obsSinceText = anomaly.observed_since_tr
                 ? `${escapeHtml(anomaly.observed_since_tr)}${obsDaysText ? ` (${escapeHtml(obsDaysText)})` : ''}`
                 : 'Hesaplanıyor';
+            const histList = Array.isArray(anomaly.historical_major_50km) ? anomaly.historical_major_50km : [];
+            const histTotal = Number(anomaly.historical_major_count_50km ?? histList.length);
+            let histHtml = '<div style="margin-top: 6px; padding: 5px 7px; background: #faf5ff; border-left: 3px solid #9333ea; border-radius: 4px; font-size: 11px; color: #3b0764; line-height: 1.35;">';
+            if (histList.length > 0) {
+                const topHist = histList.slice(0, 3).map(h => {
+                    const yr = escapeHtml(h.year || String(h.date || '').slice(0, 4));
+                    const magH = Number(h.magnitude || 0).toFixed(1);
+                    const locH = escapeHtml(h.location || 'Türkiye');
+                    const distH = h.distance_km != null ? ` (${Number(h.distance_km).toFixed(1)} km)` : '';
+                    return `${yr} <b>M${escapeHtml(magH)}</b> ${locH}${escapeHtml(distH)}`;
+                }).join('<br>');
+                const moreTag = histTotal > 3 ? `<br><span style="color:#6b21a8;">+${histTotal - 3} ek olay (toplam ${histTotal})</span>` : '';
+                histHtml += `<b>🏛️ Tarihsel Hafıza (1900–2011, 50 km, M≥5.5):</b><br>${topHist}${moreTag}</div>`;
+            } else {
+                histHtml += '<b>🏛️ Tarihsel Hafıza (1900–2011, 50 km, M≥5.5):</b> 50 km içinde kayıtlı M≥5.5 yok</div>';
+            }
 
             let fallbackNote = 'İstatistiksel b-değeri izleme gözlemi. Deprem tahmini değildir.';
             if (anomaly.alert_level === 'red') {
@@ -669,6 +872,7 @@
                         <b>📐 Z-Skoru / Gamma P(b&lt;0.8·baz):</b> ${escapeHtml(zText)} / %${escapeHtml(pDropPct)}<br>
                         <b>🧬 b-positive (STAI):</b> ${escapeHtml(bPosVal)} (${escapeHtml(staiLabel)})<br>
                         <b>🔥 Max Büyüklük:</b> M${escapeHtml(maxMagText)}<br>
+                        ${histHtml}
                         <div style="margin-top: 7px; padding: 6px 8px; background-color: #f8fafc; border-left: 4px solid ${ringColor}; border-radius: 4px; font-size: 11.5px; color: #334155; line-height: 1.35;">${escapeHtml(anomaly.user_note || fallbackNote)}</div>
                         <button type="button" onclick="interpretClusterWithAI('${escapeHtml(clusterKey)}')" style="margin-top: 6px; width: 100%; background: #1e40af; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 600; min-height: 32px;">🧠 Gemini ile Yorumla</button>
                         <div id="ai_box_${escapeHtml(clusterKey)}" style="display:none; margin-top:6px; padding:8px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:12px; color:#1e3a8a; line-height:1.42;"></div>
@@ -852,6 +1056,76 @@
             }
         }
 
+        async function loadHistoricalMajor() {
+            if (historicalMajorLoaded || historicalMajorLoading || !map) return;
+            historicalMajorLoading = true;
+            try {
+                const resp = await fetch('/api/historical-major');
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const data = await resp.json();
+                const list = Array.isArray(data.earthquakes) ? data.earthquakes : [];
+                const show = document.getElementById('showHistoricalMajor').checked;
+
+                historicalMajorMarkers = list.map(ev => {
+                    const mag = Number(ev.magnitude || 5.5);
+                    const scale = Math.max(0.85, 0.85 + (mag - 5.5) * 0.35);
+                    const marker = new google.maps.Marker({
+                        position: { lat: Number(ev.latitude), lng: Number(ev.longitude) },
+                        map: show ? map : null,
+                        zIndex: 180,
+                        icon: {
+                            path: 'M 0,-7 L 7,0 L 0,7 L -7,0 Z',
+                            fillColor: '#a855f7',
+                            fillOpacity: 0.88,
+                            strokeColor: '#f5d0fe',
+                            strokeWeight: 1.5,
+                            scale: scale
+                        },
+                        title: `${ev.date || ev.year} M${mag.toFixed(1)} - ${ev.location || ''}`
+                    });
+
+                    const infoWindow = new google.maps.InfoWindow({
+                        maxWidth: 310,
+                        content: `<div style="color: #0f172a; padding: 4px 6px; font-family: sans-serif; font-size: 12px; line-height: 1.4;">
+                            <h3 style="margin: 0 0 4px 0; font-size: 13.5px; color: #581c87;">🏛️ M${escapeHtml(mag.toFixed(1))} — ${escapeHtml(ev.location || 'Türkiye')}</h3>
+                            <b>📅 Tarih:</b> ${escapeHtml(ev.date || ev.year)}<br>
+                            <b>📏 Derinlik:</b> ${escapeHtml(Number(ev.depth_km || 15).toFixed(1))} km<br>
+                            <b>📚 Kaynak:</b> ${escapeHtml(ev.source || 'AFAD/KOERI-Tarihsel')}<br>
+                            <div style="margin-top: 5px; padding: 4px 6px; background: #faf5ff; border-left: 3px solid #a855f7; font-size: 11px; color: #3b0764;">
+                                1900–2011 Tarihsel Deprem Hafızası (b-değeri hesabına dahil değildir)
+                            </div>
+                        </div>`
+                    });
+
+                    marker.addListener('click', () => {
+                        if (currentActiveInfoWindow) currentActiveInfoWindow.close();
+                        infoWindow.open(map, marker);
+                        currentActiveInfoWindow = infoWindow;
+                    });
+                    return marker;
+                });
+                historicalMajorLoaded = true;
+            } catch (error) {
+                console.error('Tarihsel büyük deprem katmanı yüklenemedi:', error);
+            } finally {
+                historicalMajorLoading = false;
+            }
+        }
+
+        function toggleHistoricalMajor() {
+            if (!map) return;
+            const show = document.getElementById('showHistoricalMajor').checked;
+            if (show) {
+                if (!historicalMajorLoaded) {
+                    loadHistoricalMajor();
+                } else {
+                    historicalMajorMarkers.forEach(m => m.setMap(map));
+                }
+            } else {
+                historicalMajorMarkers.forEach(m => m.setMap(null));
+            }
+        }
+
         function showAnomalyAlert(count, list) {
             const alertBox = document.getElementById('sideAlert');
             if (count > 0) {
@@ -874,6 +1148,7 @@
 
         function refreshData() {
             isHistoricalMode = false;
+            if (recentFocusConfig) recentBoundsFitted = false;
             document.getElementById('timeFilterGroup').style.display = 'flex';
             document.getElementById('csvDateRange').style.display = 'none';
             document.getElementById('labStatus').style.display = 'none';

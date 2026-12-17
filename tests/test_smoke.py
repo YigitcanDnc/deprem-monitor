@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 import importlib.util
 import json
@@ -11,7 +12,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 import numpy as np
@@ -23,8 +24,11 @@ if str(REPO_ROOT) not in sys.path:
 
 import api  # noqa: E402
 import catalog_db  # noqa: E402
+import faz3_features  # noqa: E402
+import historical_memory  # noqa: E402
 import seismic_engine  # noqa: E402
 import telegram_bot  # noqa: E402
+from scripts import build_historical_major  # noqa: E402
 
 
 def _load_module(name: str, file_path: Path):
@@ -281,6 +285,18 @@ class TestApiOfflineSmoke(unittest.TestCase):
         self.assertEqual(health["decluster_method"], "uhrhammer-1986")
         self.assertTrue(str(health["last_update"]).endswith("+03:00"))
         self.assertEqual(health["gemini_model"], "gemini-4-hydrogen")
+        self.assertGreaterEqual(health["historical_major_count"], 50)
+
+        hist_resp = self.client.get("/api/historical-major")
+        self.assertEqual(hist_resp.status_code, 200)
+        hist_body = hist_resp.json()
+        self.assertEqual(hist_body["period"], "1900-2011")
+        self.assertGreaterEqual(hist_body["count"], 50)
+
+        hist_near = self.client.get("/api/historical-major?lat=40.76&lon=29.97&radius_km=50")
+        self.assertEqual(hist_near.status_code, 200)
+        near_mags = [float(e["magnitude"]) for e in hist_near.json()["earthquakes"]]
+        self.assertIn(7.4, near_mags)
 
         eq_resp = self.client.get("/api/earthquakes")
         self.assertEqual(eq_resp.status_code, 200)
@@ -647,6 +663,194 @@ class TestTelegramRegionBotOffline(unittest.TestCase):
         )
         self.assertIn("Bölge Eşleşmedi", unknown_txt)
 
+    def test_telegram_recent_largest_system_and_map_buttons(self) -> None:
+        # Friend chat ID allow-list check
+        allowed = telegram_bot.parse_allowed_chat_ids("111222", "1437520159")
+        self.assertTrue(telegram_bot.is_chat_authorized("1437520159", allowed))
+        self.assertTrue(telegram_bot.is_chat_authorized(1437520159, allowed))
+
+        # BOT_COMMANDS & /yardim check
+        cmd_names = {cmd for cmd, _ in telegram_bot.BOT_COMMANDS}
+        self.assertTrue({"son", "enbuyuk", "durum", "yorum", "ozet", "sistem", "yardim"}.issubset(cmd_names))
+        help_txt = telegram_bot.format_help_message()
+        for expected in ("/son", "/enbuyuk", "/sistem", "/durum", "/yorum", "/ozet"):
+            self.assertIn(expected, help_txt)
+
+        # parse_recent_args defaults, combinations, and clamping
+        self.assertEqual(
+            telegram_bot.parse_recent_args([]),
+            {"limit": 10, "hours": 24, "min_mag": 0.0, "region_query": ""},
+        )
+        self.assertEqual(
+            telegram_bot.parse_recent_args(["15", "48s", "M3,5", "İzmir"]),
+            {"limit": 15, "hours": 48, "min_mag": 3.5, "region_query": "İzmir"},
+        )
+        self.assertEqual(
+            telegram_bot.parse_recent_args(["99", "10g", "4.2+"]),
+            {"limit": 25, "hours": 168, "min_mag": 4.2, "region_query": ""},
+        )
+
+        sample_events = [
+            {
+                "event_id": f"ev-{i}",
+                "latitude": (38.42 if i % 2 == 0 else 39.09) + (i * 0.01),
+                "longitude": (27.14 if i % 2 == 0 else 28.98) + (i * 0.01),
+                "magnitude": 2.1 + (0.2 * (i % 6)),
+                "depth": 7.5,
+                "location": "Bornova (İzmir)" if i % 2 == 0 else "Simav (Kütahya)",
+                "timestamp": f"2026-12-17 {10 + (i % 10):02d}:15:00",
+                "timestamp_utc": f"2026-12-17T{7 + (i % 10):02d}:15:00",
+            }
+            for i in range(12)
+        ]
+        requested_hours: list[int] = []
+
+        def fake_recent_fn(hours: int) -> list[dict]:
+            requested_hours.append(hours)
+            return list(sample_events)
+
+        def fake_sys_fn() -> dict:
+            return {
+                "total_events": 123456,
+                "events_24h": 42,
+                "max_magnitude_24h": 4.1,
+                "last_event_tr": "17.12.2026 14:00 UTC+3",
+                "evaluated_nodes": 85,
+                "active_nodes_025": 920,
+                "active_anomalies": 2,
+                "last_fetch_at": "17.12.2026 14:05 UTC+3",
+                "afad_upserted": 3,
+                "last_error": None,
+                "gemini_configured": True,
+                "gemini_model": "gemini-4-hydrogen",
+            }
+
+        def fake_region_fn(q: str):
+            return q, {"found": False, "node_count": 0, "primary_node": None, "nodes": []}
+
+        def fake_anoms_fn():
+            return {"count": 0, "evaluated_nodes": 85, "anomalies": []}
+
+        # Default /son -> 10 events, 24 hours, http inline URL button
+        son_res = telegram_bot.handle_telegram_command_rich(
+            "/son",
+            node_baselines=self.baselines,
+            get_region_report_fn=fake_region_fn,
+            get_active_anomalies_fn=fake_anoms_fn,
+            get_recent_earthquakes_fn=fake_recent_fn,
+            get_system_status_fn=fake_sys_fn,
+            public_base_url="http://136.119.216.188:8000",
+        )
+        self.assertEqual(requested_hours[-1], 24)
+        self.assertIn("Son 10 Deprem", son_res["text"])
+        self.assertIn("Gösterilen: 10 / Toplam: 12", son_res["text"])
+        self.assertIn("https://maps.google.com/?q=", son_res["text"])
+        btn_http = son_res["reply_markup"]["inline_keyboard"][0][0]
+        self.assertIn("url", btn_http)
+        self.assertIn("recent=10", btn_http["url"])
+        self.assertIn("hours=24", btn_http["url"])
+
+        # Filtered /son 5 48s M2.5 İzmir over HTTPS -> web_app Mini App button
+        son_filt = telegram_bot.handle_telegram_command_rich(
+            "/son 5 48s M2.5 İzmir",
+            node_baselines=self.baselines,
+            get_region_report_fn=fake_region_fn,
+            get_active_anomalies_fn=fake_anoms_fn,
+            get_recent_earthquakes_fn=fake_recent_fn,
+            public_base_url="https://radar.example.com/",
+        )
+        self.assertEqual(requested_hours[-1], 48)
+        self.assertIn("Bornova (İzmir)", son_filt["text"])
+        self.assertNotIn("Simav (Kütahya)", son_filt["text"])
+        btn_https = son_filt["reply_markup"]["inline_keyboard"][0][0]
+        self.assertIn("web_app", btn_https)
+        self.assertIn("min_mag=2.5", btn_https["web_app"]["url"])
+        self.assertIn("q=%C4%B0zmir", btn_https["web_app"]["url"])
+
+        # /enbuyuk -> sorted descending by magnitude, sort=mag in URL
+        big_res = telegram_bot.handle_telegram_command_rich(
+            "/enbuyuk 3 7g",
+            node_baselines=self.baselines,
+            get_region_report_fn=fake_region_fn,
+            get_active_anomalies_fn=fake_anoms_fn,
+            get_recent_earthquakes_fn=fake_recent_fn,
+            public_base_url="http://136.119.216.188:8000",
+        )
+        self.assertEqual(requested_hours[-1], 168)
+        self.assertIn("En Büyük 3 Deprem", big_res["text"])
+        self.assertIn("M3.1", big_res["text"])
+        btn_big = big_res["reply_markup"]["inline_keyboard"][0][0]
+        self.assertIn("sort=mag", btn_big["url"])
+
+        # /sistem -> catalog & node info
+        sys_res = telegram_bot.handle_telegram_command_rich(
+            "/sistem",
+            node_baselines=self.baselines,
+            get_region_report_fn=fake_region_fn,
+            get_active_anomalies_fn=fake_anoms_fn,
+            get_system_status_fn=fake_sys_fn,
+        )
+        self.assertIn("123,456 olay", sys_res["text"])
+        self.assertIn("85 / 920", sys_res["text"])
+        self.assertIn("gemini-4-hydrogen", sys_res["text"])
+
+        # register_bot_commands offline mock
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"ok": True}
+        mock_resp.raise_for_status.return_value = None
+        with patch.object(telegram_bot.requests, "post", return_value=mock_resp) as mock_post:
+            self.assertTrue(telegram_bot.register_bot_commands("123456:TESTTOKEN"))
+            self.assertEqual(mock_post.call_count, 1)
+            sent_cmds = mock_post.call_args.kwargs["json"]["commands"]
+            self.assertTrue(any(c["command"] == "son" for c in sent_cmds))
+
+    def test_frontend_recent_focus_mode_and_api_telegram_async(self) -> None:
+        html_text = (REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("URLSearchParams", html_text)
+        self.assertIn("recentFocusConfig", html_text)
+        self.assertIn("clearRecentFocusMode", html_text)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "tg_api.db")
+            catalog_db.init_db(db_path)
+            now_utc = datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None)
+            with catalog_db.open_connection(db_path) as conn:
+                catalog_db.upsert_events(
+                    conn,
+                    [
+                        {
+                            "eventID": f"tg-{idx}",
+                            "dt_utc": now_utc - timedelta(hours=idx + 1),
+                            "latitude": 38.42,
+                            "longitude": 27.14,
+                            "depth": 9.0,
+                            "magnitude": 3.0 + (0.1 * idx),
+                            "type": "ML",
+                            "location": "Konak (İzmir)",
+                        }
+                        for idx in range(4)
+                    ],
+                )
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SISMIK_DB_PATH": db_path,
+                        "SISMIK_HARNESS_OFFLINE": "1",
+                        "PUBLIC_BASE_URL": "http://136.119.216.188:8000",
+                    },
+                ),
+                patch.dict(api.baseline_nodes_025, self.baselines, clear=True),
+            ):
+                son_out = asyncio.run(api._handle_telegram_command_async("/son"))
+                self.assertIn("Konak (İzmir)", son_out["text"])
+                self.assertIn("Gösterilen: 4 / Toplam: 4", son_out["text"])
+                self.assertIsNotNone(son_out["reply_markup"])
+
+                sys_out = asyncio.run(api._handle_telegram_command_async("/sistem"))
+                self.assertIn("4 olay", sys_out["text"])
+
     def test_region_status_api_endpoint_offline(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = str(Path(tmpdir) / "region_api.db")
@@ -684,6 +888,152 @@ class TestTelegramRegionBotOffline(unittest.TestCase):
                 self.assertTrue(body["found"])
                 self.assertEqual(body["primary_node"]["grid_key"], "39.00,29.00")
                 self.assertEqual(body["primary_node"]["events_7d"], 3)
+                self.assertIn("historical_major_count_50km", body["primary_node"])
+                self.assertIn("historical_major_50km", body["primary_node"])
+                self.assertGreaterEqual(body["primary_node"]["historical_major_count_50km"], 1)
+
+    def test_ai_commentary_prompt_includes_historical_context(self) -> None:
+        fake_client = MagicMock()
+        fake_interaction = MagicMock()
+        fake_interaction.output_text = "Özet: Rutin İzleme — Test.\n\nDetay."
+        fake_client.interactions.create.return_value = fake_interaction
+
+        anom = {
+            "grid_key": "40.75,29.75",
+            "location": "Gölcük (Kocaeli)",
+            "latitude": 40.75,
+            "longitude": 29.75,
+            "radius_km": 50.0,
+            "observed_since_tr": "01.12.2026 10:00",
+            "observed_days": 5.0,
+            "alert_level": "orange",
+            "persistence_confirmed": False,
+            "description": "0.68 ±0.08",
+            "baseline": 0.92,
+            "mc_fixed": 1.5,
+            "z_score": -2.2,
+            "p_drop": 0.94,
+            "b_positive": 0.72,
+            "stai_suspect": False,
+            "earthquake_count": 60,
+            "window_days_span": 95.0,
+            "max_magnitude": 3.8,
+            "user_note": "Test notu",
+        }
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "DUMMY_TEST_KEY_NOT_REAL"}),
+            patch.object(api, "_get_genai_client", return_value=fake_client),
+        ):
+            out = api.generate_seismic_ai_commentary(anom)
+
+        self.assertIn("Rutin İzleme", out)
+        _, kwargs = fake_client.interactions.create.call_args
+        self.assertIn("1900–2011 Tarihsel Deprem Hafızası", kwargs["input"])
+        self.assertIn("1999 M7.4", kwargs["input"])
+
+
+class TestHistoricalMemoryOffline(unittest.TestCase):
+    def test_static_catalog_integrity_and_polygon(self) -> None:
+        events = historical_memory.load_historical_major()
+        self.assertGreaterEqual(len(events), 50)
+        for ev in events:
+            self.assertGreaterEqual(ev["year"], 1900)
+            self.assertLessEqual(ev["year"], 2011)
+            self.assertGreaterEqual(ev["magnitude"], 5.5)
+            self.assertTrue(
+                catalog_db.point_in_turkey_polygon(ev["latitude"], ev["longitude"]),
+                f"Outside Turkey polygon: {ev['id']}",
+            )
+
+        near_izmit = historical_memory.find_nearby_major_earthquakes(40.76, 29.97, events, radius_km=50.0)
+        self.assertTrue(any(e["year"] == 1999 and abs(e["magnitude"] - 7.4) < 0.05 for e in near_izmit))
+        self.assertIn("distance_km", near_izmit[0])
+
+        near_erzincan = historical_memory.find_nearby_major_earthquakes(39.77, 39.53, events, radius_km=50.0)
+        self.assertTrue(any(e["year"] == 1939 and abs(e["magnitude"] - 7.9) < 0.05 for e in near_erzincan))
+
+        near_van = historical_memory.find_nearby_major_earthquakes(38.72, 43.41, events, radius_km=50.0)
+        self.assertTrue(any(e["year"] == 2011 and abs(e["magnitude"] - 7.2) < 0.05 for e in near_van))
+
+        ctx = historical_memory.format_historical_context_for_ai(near_izmit, total_count=len(near_izmit))
+        self.assertIn("1900–2011 Tarihsel Deprem Hafızası", ctx)
+        self.assertIn("1999 M7.4", ctx)
+        empty_ctx = historical_memory.format_historical_context_for_ai([], total_count=0)
+        self.assertIn("Kayıtlı büyük deprem yok", empty_ctx)
+
+    def test_build_historical_records_from_csv_filtering_and_dedup(self) -> None:
+        csv_text = "\n".join([
+            "Date,Origin_Time,Latitude,Longitude,Depth,Mw,Location",
+            "1999-08-17,00:01:39,40.76,29.97,17.0,7.4,Golcuk Kocaeli",
+            "1999-08-17,00:15:00,40.78,30.01,15.0,6.1,Duplicate Kocaeli",
+            "2015-05-01,12:00:00,39.00,29.00,10.0,6.0,After 2011 excluded",
+            "1895-01-01,12:00:00,39.00,29.00,10.0,6.2,Before 1900 excluded",
+            "1970-03-28,21:02:23,39.21,29.51,18.0,7.2,Gediz Kutahya",
+            "1980-01-01,10:00:00,39.00,29.00,10.0,4.8,Below M5.5 excluded",
+            "1980-02-01,10:00:00,37.98,23.72,10.0,6.5,Athens outside polygon",
+            "1981-02-01,10:00:00,37.00,29.00,65.0,6.0,Deep excluded",
+        ])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            csv_path = Path(tmpdir) / "sample_kaggle.csv"
+            csv_path.write_text(csv_text, encoding="utf-8")
+            records = build_historical_major.build_historical_records_from_csvs([str(csv_path)])
+
+        self.assertEqual(len(records), 2)
+        mags = sorted(r["magnitude"] for r in records)
+        self.assertEqual(mags, [7.2, 7.4])
+
+
+class TestFaz3FeaturesOffline(unittest.TestCase):
+    def test_benioff_lanl_etas_and_rank_ensemble(self) -> None:
+        self.assertAlmostEqual(
+            faz3_features.compute_benioff_strain([2.0, 4.0]),
+            10.0 ** 1.5 + 10.0 ** 3.0,
+            places=4,
+        )
+
+        t_eval = 1_700_000_000.0
+        sec_day = faz3_features.SECONDS_PER_DAY
+        # Quiet early window (175d..55d ago), surge in last 25d
+        early_times = np.array([t_eval - d * sec_day for d in range(175, 40, -15)], dtype=np.float64)
+        early_mags = np.full(len(early_times), 2.0, dtype=np.float64)
+        recent_times = np.array([t_eval - d * sec_day for d in range(25, 1, -2)], dtype=np.float64)
+        recent_mags = np.array([2.2, 2.5, 3.0, 3.5, 2.8, 3.9, 2.4, 3.2, 4.1, 2.7, 3.6, 3.8], dtype=np.float64)
+        all_t = np.concatenate([early_times, recent_times])
+        all_m = np.concatenate([early_mags, recent_mags])
+
+        # Also add a future event >= t_eval that MUST be ignored for causality
+        all_t_leak = np.append(all_t, t_eval + 100.0)
+        all_m_leak = np.append(all_m, 7.5)
+
+        feats = faz3_features.compute_lanl_window_features(all_t_leak, all_m_leak, t_eval, mc=1.5)
+        self.assertGreater(feats["sta_lta_30_180"], 1.5)
+        self.assertGreater(feats["benioff_ratio_30_180"], 0.5)
+        self.assertGreater(feats["mag_q90_excess"], 1.5)
+        self.assertGreater(feats["iet_cv"], 0.0)
+
+        etas_quiet = faz3_features.compute_etas_triggering_intensity(
+            early_times, early_mags, t_eval, mc=1.5, bg_rate_per_day=0.2
+        )
+        etas_active = faz3_features.compute_etas_triggering_intensity(
+            np.append(all_t, [t_eval - 1.0 * sec_day, t_eval + 10.0]),
+            np.append(all_m, [5.0, 7.8]),
+            t_eval,
+            mc=1.5,
+            bg_rate_per_day=0.2,
+        )
+        self.assertGreater(etas_active["etas_lambda"], etas_quiet["etas_lambda"] * 5.0)
+        self.assertGreater(etas_active["etas_log_ratio"], etas_quiet["etas_log_ratio"])
+
+        df_rank = pd.DataFrame({
+            "step_idx": [0, 0, 0],
+            "z_score": [-3.0, -1.0, 1.0],
+            "etas_log_ratio": [3.0, 1.0, 0.1],
+        })
+        scores = faz3_features.compute_rank_ensemble_score(
+            df_rank, [("z_score", -1.0), ("etas_log_ratio", 1.0)], group_col="step_idx"
+        )
+        self.assertGreater(scores[0], scores[1])
+        self.assertGreater(scores[1], scores[2])
 
 
 if __name__ == "__main__":
