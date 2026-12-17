@@ -26,12 +26,16 @@ RECEIPT_PATH = REPO_ROOT / ".agent" / "receipt.json"
 PYTHON_FILES_TO_COMPILE = [
     "api.py",
     "catalog_db.py",
+    "historical_memory.py",
+    "faz3_features.py",
     "seismic_engine.py",
     "telegram_bot.py",
     "baseline_builder.py",
     "scripts/backfill_afad.py",
+    "scripts/build_historical_major.py",
     "scripts/build_node_baselines.py",
     "scripts/run_faz2_backtest.py",
+    "scripts/run_faz3_backtest.py",
     "scripts/verify_harness.py",
     "tests/test_smoke.py",
     ".agent/hooks/guard_pre_tool.py",
@@ -41,6 +45,8 @@ PYTHON_FILES_TO_COMPILE = [
 ACTIVE_SDK_FILES = [
     "api.py",
     "catalog_db.py",
+    "historical_memory.py",
+    "faz3_features.py",
     "seismic_engine.py",
     "telegram_bot.py",
 ]
@@ -48,13 +54,17 @@ ACTIVE_SDK_FILES = [
 SECRET_SCAN_FILES = [
     "api.py",
     "catalog_db.py",
+    "historical_memory.py",
+    "faz3_features.py",
     "seismic_engine.py",
     "telegram_bot.py",
     "baseline_builder.py",
     "frontend/index.html",
     "AGENTS.md",
     "scripts/backfill_afad.py",
+    "scripts/build_historical_major.py",
     "scripts/build_node_baselines.py",
+    "scripts/run_faz3_backtest.py",
     "scripts/verify_harness.py",
     "tests/test_smoke.py",
     ".agent/hooks/guard_pre_tool.py",
@@ -169,6 +179,27 @@ def _check_static_policy(branch: str, has_changes: bool, allow_main: bool) -> tu
             errors.append("baseline_b_values.json must be a non-empty JSON object")
     except Exception as exc:
         errors.append(f"baseline_b_values.json invalid: {exc}")
+
+    hist_path = REPO_ROOT / "historical_major_earthquakes.json"
+    try:
+        hist = json.loads(hist_path.read_text(encoding="utf-8"))
+        if not isinstance(hist, list) or len(hist) < 50:
+            errors.append("historical_major_earthquakes.json must contain >= 50 entries")
+        else:
+            req_hist_keys = {"date", "year", "latitude", "longitude", "magnitude", "location"}
+            for idx_h, ev in enumerate(hist):
+                if not isinstance(ev, dict) or not req_hist_keys.issubset(ev.keys()):
+                    errors.append(f"historical_major_earthquakes.json[{idx_h}] missing required keys")
+                    break
+                yr = int(ev["year"])
+                mag = float(ev["magnitude"])
+                if yr < 1900 or yr > 2011 or mag < 5.5:
+                    errors.append(
+                        f"historical_major_earthquakes.json[{idx_h}] out of bounds (year={yr}, mag={mag})"
+                    )
+                    break
+    except Exception as exc:
+        errors.append(f"historical_major_earthquakes.json invalid: {exc}")
 
     html_path = REPO_ROOT / "frontend" / "index.html"
     if not html_path.exists() or "{{GOOGLE_MAPS_API_KEY}}" not in html_path.read_text(encoding="utf-8"):
