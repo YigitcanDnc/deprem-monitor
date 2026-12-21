@@ -136,6 +136,76 @@ def init_db(db_path: Optional[str] = None) -> str:
                     trigger_event_ids TEXT NOT NULL,
                     new_events_count INTEGER NOT NULL DEFAULT 0
                 );
+
+                CREATE TABLE IF NOT EXISTS event_autopsies (
+                    event_id TEXT PRIMARY KEY,
+                    event_time_utc TEXT NOT NULL,
+                    event_time_tr TEXT NOT NULL,
+                    latitude REAL NOT NULL,
+                    longitude REAL NOT NULL,
+                    depth REAL NOT NULL,
+                    magnitude REAL NOT NULL,
+                    location TEXT NOT NULL,
+                    nearest_node_key TEXT,
+                    dominant_mechanism TEXT NOT NULL,
+                    missed_alert_reason TEXT NOT NULL,
+                    pre_alert_level TEXT,
+                    b_live_60 REAL,
+                    b_live_30 REAL,
+                    b_baseline REAL,
+                    b_prior REAL,
+                    mc_fixed REAL,
+                    z_local REAL,
+                    z_national REAL,
+                    b_positive REAL,
+                    etas_log_ratio REAL,
+                    sta_lta_30_180 REAL,
+                    benioff_ratio_30_180 REAL,
+                    iet_quiescence_ratio REAL,
+                    iet_cv REAL,
+                    mag_q90_excess REAL,
+                    depth_shift_km REAL,
+                    foreshock_count_24h INTEGER NOT NULL DEFAULT 0,
+                    foreshock_count_7d INTEGER NOT NULL DEFAULT 0,
+                    max_foreshock_mag_7d REAL NOT NULL DEFAULT 0.0,
+                    is_aftershock_cascade INTEGER NOT NULL DEFAULT 0,
+                    parent_event_id TEXT,
+                    parent_magnitude REAL,
+                    composite_precursor_score REAL NOT NULL DEFAULT 0.0,
+                    metrics_json TEXT NOT NULL,
+                    ai_autopsy_text TEXT,
+                    telegram_notified INTEGER NOT NULL DEFAULT 0,
+                    created_at_utc TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_autopsy_time_utc
+                    ON event_autopsies (event_time_utc DESC);
+                CREATE INDEX IF NOT EXISTS idx_autopsy_mag
+                    ON event_autopsies (magnitude DESC);
+
+                CREATE TABLE IF NOT EXISTS learned_signal_weights (
+                    signal_key TEXT PRIMARY KEY,
+                    label_tr TEXT NOT NULL,
+                    threshold_desc TEXT NOT NULL,
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    total_mainshocks INTEGER NOT NULL DEFAULT 0,
+                    hit_rate REAL NOT NULL DEFAULT 0.0,
+                    bg_rate REAL NOT NULL DEFAULT 0.0,
+                    lift REAL NOT NULL DEFAULT 1.0,
+                    molchan_skill REAL NOT NULL DEFAULT 0.0,
+                    learned_weight REAL NOT NULL DEFAULT 0.0,
+                    updated_at_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS adaptive_baselines (
+                    node_key TEXT PRIMARY KEY,
+                    b_static REAL NOT NULL,
+                    b_rolling_400d REAL NOT NULL,
+                    b_adaptive REAL NOT NULL,
+                    mc_rolling REAL,
+                    n_400d INTEGER NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
                 """
             )
     return path
@@ -656,3 +726,393 @@ def prune_stale_node_persistence(conn: sqlite3.Connection, active_alert_keys: se
     if stale:
         with conn:
             conn.executemany("DELETE FROM node_persistence WHERE node_key = ?", stale)
+
+
+def get_candidate_events_for_autopsy(
+    conn: sqlite3.Connection,
+    min_mag: float = 4.5,
+    lookback_days: int = 365,
+) -> list[dict]:
+    """Henüz deprem-öncesi otopsisi çıkarılmamış M>=min_mag sığ olmayan/katalog içi olayları döndürür."""
+    cutoff_utc = (datetime.now(UTC_TZ) - timedelta(days=max(int(lookback_days), 1))).strftime(
+        "%Y-%m-%dT%H:%M:%S"
+    )
+    cur = conn.execute(
+        """
+        SELECT event_id, event_time_utc, event_time_tr, latitude, longitude, depth, magnitude, location
+        FROM earthquakes
+        WHERE event_time_utc >= ?
+          AND magnitude >= ? - 1e-9
+          AND in_turkey_polygon = 1
+          AND is_shallow = 1
+          AND is_quarry_like = 0
+          AND event_id NOT IN (SELECT event_id FROM event_autopsies)
+        ORDER BY event_time_utc ASC
+        """,
+        (cutoff_utc, float(min_mag)),
+    )
+    return [
+        {
+            "event_id": str(r["event_id"]),
+            "event_time_utc": str(r["event_time_utc"]),
+            "event_time_tr": str(r["event_time_tr"]),
+            "latitude": float(r["latitude"]),
+            "longitude": float(r["longitude"]),
+            "depth": float(r["depth"]),
+            "magnitude": float(r["magnitude"]),
+            "location": str(r["location"]),
+        }
+        for r in cur.fetchall()
+    ]
+
+
+_UPSERT_AUTOPSY_SQL = """
+INSERT INTO event_autopsies (
+    event_id, event_time_utc, event_time_tr, latitude, longitude, depth, magnitude, location,
+    nearest_node_key, dominant_mechanism, missed_alert_reason, pre_alert_level,
+    b_live_60, b_live_30, b_baseline, b_prior, mc_fixed, z_local, z_national, b_positive,
+    etas_log_ratio, sta_lta_30_180, benioff_ratio_30_180, iet_quiescence_ratio, iet_cv,
+    mag_q90_excess, depth_shift_km, foreshock_count_24h, foreshock_count_7d, max_foreshock_mag_7d,
+    is_aftershock_cascade, parent_event_id, parent_magnitude, composite_precursor_score,
+    metrics_json, ai_autopsy_text, telegram_notified, created_at_utc
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(event_id) DO UPDATE SET
+    event_time_utc = excluded.event_time_utc,
+    event_time_tr = excluded.event_time_tr,
+    latitude = excluded.latitude,
+    longitude = excluded.longitude,
+    depth = excluded.depth,
+    magnitude = excluded.magnitude,
+    location = excluded.location,
+    nearest_node_key = excluded.nearest_node_key,
+    dominant_mechanism = excluded.dominant_mechanism,
+    missed_alert_reason = excluded.missed_alert_reason,
+    pre_alert_level = excluded.pre_alert_level,
+    b_live_60 = excluded.b_live_60,
+    b_live_30 = excluded.b_live_30,
+    b_baseline = excluded.b_baseline,
+    b_prior = excluded.b_prior,
+    mc_fixed = excluded.mc_fixed,
+    z_local = excluded.z_local,
+    z_national = excluded.z_national,
+    b_positive = excluded.b_positive,
+    etas_log_ratio = excluded.etas_log_ratio,
+    sta_lta_30_180 = excluded.sta_lta_30_180,
+    benioff_ratio_30_180 = excluded.benioff_ratio_30_180,
+    iet_quiescence_ratio = excluded.iet_quiescence_ratio,
+    iet_cv = excluded.iet_cv,
+    mag_q90_excess = excluded.mag_q90_excess,
+    depth_shift_km = excluded.depth_shift_km,
+    foreshock_count_24h = excluded.foreshock_count_24h,
+    foreshock_count_7d = excluded.foreshock_count_7d,
+    max_foreshock_mag_7d = excluded.max_foreshock_mag_7d,
+    is_aftershock_cascade = excluded.is_aftershock_cascade,
+    parent_event_id = excluded.parent_event_id,
+    parent_magnitude = excluded.parent_magnitude,
+    composite_precursor_score = excluded.composite_precursor_score,
+    metrics_json = excluded.metrics_json,
+    ai_autopsy_text = COALESCE(excluded.ai_autopsy_text, event_autopsies.ai_autopsy_text),
+    telegram_notified = MAX(event_autopsies.telegram_notified, excluded.telegram_notified);
+"""
+
+
+def upsert_event_autopsy(conn: sqlite3.Connection, record: dict) -> None:
+    """Tek bir deprem-öncesi otopsi kaydını SQLite içine upsert eder."""
+    metrics_raw = record.get("metrics_json")
+    if isinstance(metrics_raw, str):
+        metrics_json_str = metrics_raw
+    else:
+        metrics_json_str = json.dumps(record.get("metrics") or {}, ensure_ascii=False)
+
+    created_utc = str(
+        record.get("created_at_utc") or datetime.now(UTC_TZ).strftime("%Y-%m-%dT%H:%M:%S")
+    )
+    params = (
+        str(record["event_id"]),
+        str(record["event_time_utc"]),
+        str(record["event_time_tr"]),
+        float(record["latitude"]),
+        float(record["longitude"]),
+        float(record["depth"]),
+        float(record["magnitude"]),
+        str(record["location"]),
+        record.get("nearest_node_key"),
+        str(record["dominant_mechanism"]),
+        str(record["missed_alert_reason"]),
+        record.get("pre_alert_level"),
+        record.get("b_live_60"),
+        record.get("b_live_30"),
+        record.get("b_baseline"),
+        record.get("b_prior"),
+        record.get("mc_fixed"),
+        record.get("z_local"),
+        record.get("z_national"),
+        record.get("b_positive"),
+        record.get("etas_log_ratio"),
+        record.get("sta_lta_30_180"),
+        record.get("benioff_ratio_30_180"),
+        record.get("iet_quiescence_ratio"),
+        record.get("iet_cv"),
+        record.get("mag_q90_excess"),
+        record.get("depth_shift_km"),
+        int(record.get("foreshock_count_24h") or 0),
+        int(record.get("foreshock_count_7d") or 0),
+        float(record.get("max_foreshock_mag_7d") or 0.0),
+        1 if record.get("is_aftershock_cascade") else 0,
+        record.get("parent_event_id"),
+        record.get("parent_magnitude"),
+        float(record.get("composite_precursor_score") or 0.0),
+        metrics_json_str,
+        record.get("ai_autopsy_text"),
+        1 if record.get("telegram_notified") else 0,
+        created_utc,
+    )
+    with conn:
+        conn.execute(_UPSERT_AUTOPSY_SQL, params)
+
+
+def update_autopsy_ai_and_notified(
+    conn: sqlite3.Connection,
+    event_id: str,
+    ai_text: Optional[str] = None,
+    telegram_notified: Optional[bool] = None,
+) -> None:
+    """Mevcut otopsi kaydının Gemini AI yorumunu ve/veya Telegram bildirim durumunu günceller."""
+    clauses: list[str] = []
+    params: list[object] = []
+    if ai_text is not None:
+        clauses.append("ai_autopsy_text = ?")
+        params.append(ai_text)
+    if telegram_notified is not None:
+        clauses.append("telegram_notified = ?")
+        params.append(1 if telegram_notified else 0)
+    if not clauses:
+        return
+    params.append(str(event_id))
+    with conn:
+        conn.execute(f"UPDATE event_autopsies SET {', '.join(clauses)} WHERE event_id = ?", params)
+
+
+def _row_to_autopsy_dict(r: sqlite3.Row) -> dict:
+    try:
+        metrics = json.loads(r["metrics_json"] or "{}")
+        if not isinstance(metrics, dict):
+            metrics = {}
+    except Exception:
+        metrics = {}
+    return {
+        "event_id": r["event_id"],
+        "event_time_utc": r["event_time_utc"],
+        "event_time_tr": r["event_time_tr"],
+        "timestamp": r["event_time_tr"],
+        "timestamp_utc": r["event_time_utc"],
+        "latitude": float(r["latitude"]),
+        "longitude": float(r["longitude"]),
+        "depth": float(r["depth"]),
+        "magnitude": float(r["magnitude"]),
+        "location": r["location"],
+        "nearest_node_key": r["nearest_node_key"],
+        "dominant_mechanism": r["dominant_mechanism"],
+        "missed_alert_reason": r["missed_alert_reason"],
+        "pre_alert_level": r["pre_alert_level"],
+        "b_live_60": r["b_live_60"],
+        "b_live_30": r["b_live_30"],
+        "b_baseline": r["b_baseline"],
+        "b_prior": r["b_prior"],
+        "mc_fixed": r["mc_fixed"],
+        "z_local": r["z_local"],
+        "z_national": r["z_national"],
+        "b_positive": r["b_positive"],
+        "etas_log_ratio": r["etas_log_ratio"],
+        "sta_lta_30_180": r["sta_lta_30_180"],
+        "benioff_ratio_30_180": r["benioff_ratio_30_180"],
+        "iet_quiescence_ratio": r["iet_quiescence_ratio"],
+        "iet_cv": r["iet_cv"],
+        "mag_q90_excess": r["mag_q90_excess"],
+        "depth_shift_km": r["depth_shift_km"],
+        "foreshock_count_24h": int(r["foreshock_count_24h"] or 0),
+        "foreshock_count_7d": int(r["foreshock_count_7d"] or 0),
+        "max_foreshock_mag_7d": float(r["max_foreshock_mag_7d"] or 0.0),
+        "is_aftershock_cascade": bool(r["is_aftershock_cascade"]),
+        "parent_event_id": r["parent_event_id"],
+        "parent_magnitude": r["parent_magnitude"],
+        "composite_precursor_score": float(r["composite_precursor_score"] or 0.0),
+        "metrics": metrics,
+        "ai_autopsy_text": r["ai_autopsy_text"],
+        "telegram_notified": bool(r["telegram_notified"]),
+        "created_at_utc": r["created_at_utc"],
+    }
+
+
+def get_event_autopsies(
+    conn: sqlite3.Connection,
+    limit: int = 20,
+    min_mag: float = 4.5,
+) -> list[dict]:
+    """Kayıtlı deprem-öncesi otopsilerini en yeniden başlayarak döndürür."""
+    cur = conn.execute(
+        """
+        SELECT *
+        FROM event_autopsies
+        WHERE magnitude >= ? - 1e-9
+        ORDER BY event_time_utc DESC
+        LIMIT ?
+        """,
+        (float(min_mag), max(1, int(limit))),
+    )
+    return [_row_to_autopsy_dict(r) for r in cur.fetchall()]
+
+
+def save_learned_signal_weights(conn: sqlite3.Connection, rows: list[dict]) -> None:
+    """Çevrimiçi öğrenilmiş sinyal ağırlıklarını learned_signal_weights tablosuna upsert eder."""
+    if not rows:
+        return
+    now_str = datetime.now(UTC_TZ).strftime("%Y-%m-%dT%H:%M:%S")
+    params = [
+        (
+            str(item["signal_key"]),
+            str(item["label_tr"]),
+            str(item["threshold_desc"]),
+            int(item.get("hit_count") or 0),
+            int(item.get("total_mainshocks") or 0),
+            float(item.get("hit_rate") or 0.0),
+            float(item.get("bg_rate") or 0.0),
+            float(item.get("lift") or 1.0),
+            float(item.get("molchan_skill") or 0.0),
+            float(item.get("learned_weight") or 0.0),
+            str(item.get("updated_at_utc") or now_str),
+        )
+        for item in rows
+    ]
+    with conn:
+        conn.executemany(
+            """
+            INSERT INTO learned_signal_weights (
+                signal_key, label_tr, threshold_desc, hit_count, total_mainshocks,
+                hit_rate, bg_rate, lift, molchan_skill, learned_weight, updated_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(signal_key) DO UPDATE SET
+                label_tr = excluded.label_tr,
+                threshold_desc = excluded.threshold_desc,
+                hit_count = excluded.hit_count,
+                total_mainshocks = excluded.total_mainshocks,
+                hit_rate = excluded.hit_rate,
+                bg_rate = excluded.bg_rate,
+                lift = excluded.lift,
+                molchan_skill = excluded.molchan_skill,
+                learned_weight = excluded.learned_weight,
+                updated_at_utc = excluded.updated_at_utc;
+            """,
+            params,
+        )
+
+
+def get_learned_signal_weights(conn: sqlite3.Connection) -> list[dict]:
+    """Öğrenilmiş öncü sinyal ağırlıklarını ağırlık ve lift sırasıyla döndürür."""
+    cur = conn.execute(
+        """
+        SELECT signal_key, label_tr, threshold_desc, hit_count, total_mainshocks,
+               hit_rate, bg_rate, lift, molchan_skill, learned_weight, updated_at_utc
+        FROM learned_signal_weights
+        ORDER BY learned_weight DESC, lift DESC, signal_key ASC
+        """
+    )
+    return [
+        {
+            "signal_key": r["signal_key"],
+            "label_tr": r["label_tr"],
+            "threshold_desc": r["threshold_desc"],
+            "hit_count": int(r["hit_count"] or 0),
+            "total_mainshocks": int(r["total_mainshocks"] or 0),
+            "hit_rate": float(r["hit_rate"] or 0.0),
+            "bg_rate": float(r["bg_rate"] or 0.0),
+            "lift": float(r["lift"] or 1.0),
+            "molchan_skill": float(r["molchan_skill"] or 0.0),
+            "learned_weight": float(r["learned_weight"] or 0.0),
+            "updated_at_utc": r["updated_at_utc"],
+        }
+        for r in cur.fetchall()
+    ]
+
+
+def save_adaptive_baselines(conn: sqlite3.Connection, rows: list[dict]) -> None:
+    """Adaptif zemin b-değerlerini adaptive_baselines tablosuna upsert eder."""
+    if not rows:
+        return
+    now_str = datetime.now(UTC_TZ).strftime("%Y-%m-%dT%H:%M:%S")
+    params = [
+        (
+            str(item["node_key"]),
+            float(item["b_static"]),
+            float(item["b_rolling_400d"]),
+            float(item["b_adaptive"]),
+            float(item["mc_rolling"]) if item.get("mc_rolling") is not None else None,
+            int(item.get("n_400d") or 0),
+            str(item.get("updated_at_utc") or now_str),
+        )
+        for item in rows
+    ]
+    with conn:
+        conn.executemany(
+            """
+            INSERT INTO adaptive_baselines (
+                node_key, b_static, b_rolling_400d, b_adaptive, mc_rolling, n_400d, updated_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(node_key) DO UPDATE SET
+                b_static = excluded.b_static,
+                b_rolling_400d = excluded.b_rolling_400d,
+                b_adaptive = excluded.b_adaptive,
+                mc_rolling = excluded.mc_rolling,
+                n_400d = excluded.n_400d,
+                updated_at_utc = excluded.updated_at_utc;
+            """,
+            params,
+        )
+
+
+def get_adaptive_baselines(conn: sqlite3.Connection) -> dict[str, dict]:
+    """Kayıtlı adaptif zemin b-değerlerini node_key sözlüğü olarak döndürür."""
+    cur = conn.execute(
+        """
+        SELECT node_key, b_static, b_rolling_400d, b_adaptive, mc_rolling, n_400d, updated_at_utc
+        FROM adaptive_baselines
+        """
+    )
+    return {
+        str(r["node_key"]): {
+            "node_key": str(r["node_key"]),
+            "b_static": float(r["b_static"]),
+            "b_rolling_400d": float(r["b_rolling_400d"]),
+            "b_adaptive": float(r["b_adaptive"]),
+            "mc_rolling": float(r["mc_rolling"]) if r["mc_rolling"] is not None else None,
+            "n_400d": int(r["n_400d"] or 0),
+            "updated_at_utc": r["updated_at_utc"],
+        }
+        for r in cur.fetchall()
+    }
+
+
+def get_autopsy_summary_stats(conn: sqlite3.Connection) -> dict:
+    """Otopsi sayısı, mekanizma dağılımı ve adaptif zemin istatistiklerini döndürür."""
+    total_row = conn.execute(
+        "SELECT COUNT(*) AS cnt, MAX(event_time_utc) AS latest_ev, MAX(created_at_utc) AS latest_run "
+        "FROM event_autopsies"
+    ).fetchone()
+    indep_row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM event_autopsies WHERE is_aftershock_cascade = 0"
+    ).fetchone()
+    mech_rows = conn.execute(
+        "SELECT dominant_mechanism, COUNT(*) AS cnt FROM event_autopsies GROUP BY dominant_mechanism ORDER BY cnt DESC"
+    ).fetchall()
+    adapt_row = conn.execute(
+        "SELECT COUNT(*) AS cnt, MAX(updated_at_utc) AS last_upd FROM adaptive_baselines"
+    ).fetchone()
+    return {
+        "total_autopsies": int(total_row["cnt"] or 0),
+        "independent_autopsies": int(indep_row["cnt"] or 0),
+        "latest_autopsy_event_utc": total_row["latest_ev"],
+        "latest_autopsy_created_utc": total_row["latest_run"],
+        "mechanism_counts": {str(r["dominant_mechanism"]): int(r["cnt"] or 0) for r in mech_rows},
+        "adaptive_baseline_count": int(adapt_row["cnt"] or 0),
+        "adaptive_last_updated_utc": adapt_row["last_upd"],
+    }

@@ -23,6 +23,8 @@ BOT_COMMANDS: tuple[tuple[str, str], ...] = (
     ("enbuyuk", "Son 24 saat / 7 gün en büyük depremler"),
     ("durum", "Bölge/il/koordinat 0.25° ZMAP b-değeri durumu"),
     ("yorum", "Bölge durumu + Gemini 4 Hydrogen sismotektonik yorum"),
+    ("otopsi", "M≥4.5 depremlerin deprem-öncesi adli sismik röntgeni"),
+    ("ogrenme", "Canlı öz-öğrenme ağırlıkları ve adaptif zemin durumu"),
     ("ozet", "Tüm aktif ZMAP gözlem düğümleri özeti"),
     ("sistem", "AFAD katalog, senkronizasyon ve radar sistem durumu"),
     ("yardim", "Komut listesi ve kullanım örnekleri"),
@@ -406,6 +408,8 @@ def format_help_message() -> str:
         "• <code>/durum İzmir</code> veya doğrudan <code>İzmir</code> — Şehir/bölge raporu\n"
         "• <code>/durum 38.42, 27.14</code> — Koordinata en yakın ZMAP düğümü\n"
         "• <code>/yorum Hatay</code> veya <code>/durum Hatay ai</code> — Gemini 4 Hydrogen yorumlu\n"
+        "• <code>/otopsi</code> veya <code>/otopsi Van</code> — M≥4.5 deprem-öncesi adli röntgen\n"
+        "• <code>/ogrenme</code> — Canlı öz-öğrenme sinyal ağırlıkları ve adaptif zemin\n"
         "• <code>/ozet</code> — Aktif tüm ZMAP gözlem düğümleri\n"
         "• <code>/sistem</code> — Katalog, son AFAD senkronizasyonu ve düğüm durumu\n"
         "• <code>/yardim</code> — Bu komut listesi\n\n"
@@ -831,6 +835,167 @@ def format_system_status_message(status: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+MECHANISM_LABELS_TR: dict[str, str] = {
+    "chronic_low_b_masked": "🟠 Kronik Düşük b-Zemin Maskelemesi",
+    "foreshock_etas_cascade": "🟠 Öncü Küme / ETAS İvmelenmesi",
+    "seismic_quiescence": "🟣 Sismik Sessizlik / Kilitlenme",
+    "b_drop_confirmed": "🔴 Yerel b-Değeri Düşüşü",
+    "benioff_strain_surge": "🟡 Benioff Gerinim Hızlanması",
+    "aftershock_cascade": "🔵 Artçı / Kaskad Tetiklenme",
+    "silent_or_abrupt_rupture": "⚪ Ani / Katalog-Sessiz Kırılma",
+}
+
+
+def _fmt_opt(val: Any, fmt: str = ".2f", suffix: str = "") -> str:
+    if val is None:
+        return "-"
+    try:
+        return f"{float(val):{fmt}}{suffix}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def format_autopsy_message(
+    autopsies: list[dict] | dict,
+    *,
+    region_query: str = "",
+    ai_commentary: str | None = None,
+) -> str:
+    """Format /otopsi pre-event forensic autopsy summary for Telegram HTML parse_mode."""
+    items = [autopsies] if isinstance(autopsies, dict) else list(autopsies or [])
+    clean_q = str(region_query or "").strip()
+
+    if not items:
+        scope_txt = f" (<i>{html.escape(clean_q)}</i>)" if clean_q else ""
+        return (
+            f"🔬 <b>Sismik Otopsi{scope_txt}</b>\n\n"
+            "Eşleşen M≥4.5 deprem-öncesi otopsi kaydı henüz bulunamadı."
+        )
+
+    ev = items[0]
+    mag = float(ev.get("magnitude") or 0.0)
+    depth = float(ev.get("depth") or 0.0)
+    loc = html.escape(str(ev.get("location") or "-"))
+    t_str = _format_event_time_tr(ev, hours=168)
+    node_key = html.escape(str(ev.get("nearest_node_key") or "-"))
+    mech_code = str(ev.get("dominant_mechanism") or "silent_or_abrupt_rupture")
+    mech_badge = MECHANISM_LABELS_TR.get(mech_code, mech_code)
+    reason = html.escape(str(ev.get("missed_alert_reason") or "-"))
+
+    b60 = _fmt_opt(ev.get("b_live_60"))
+    b30 = _fmt_opt(ev.get("b_live_30"))
+    b_baz = _fmt_opt(ev.get("b_baseline"))
+    b_prior = _fmt_opt(ev.get("b_prior"))
+    z_loc = _fmt_opt(ev.get("z_local"))
+    z_nat = _fmt_opt(ev.get("z_national"))
+    b_pos = _fmt_opt(ev.get("b_positive"))
+
+    fore7d = int(ev.get("foreshock_count_7d") or 0)
+    fore24h = int(ev.get("foreshock_count_24h") or 0)
+    max_fore7 = float(ev.get("max_foreshock_mag_7d") or 0.0)
+    etas_val = _fmt_opt(ev.get("etas_log_ratio"))
+    sta_lta = _fmt_opt(ev.get("sta_lta_30_180"))
+    benioff = _fmt_opt(ev.get("benioff_ratio_30_180"))
+    quies = _fmt_opt(ev.get("iet_quiescence_ratio"), ".1f", "x")
+    dshift = float(ev.get("depth_shift_km") or 0.0)
+    comp_score = float(ev.get("composite_precursor_score") or 0.0)
+
+    header_scope = f" · {html.escape(clean_q)}" if clean_q else ""
+    lines = [
+        f"🔬 <b>Sismik Otopsi (Deprem-Öncesi Adli Röntgen{header_scope})</b>",
+        f"🌋 <b>Olay:</b> <b>M{mag:.1f}</b> · {loc} ({t_str} | {depth:.1f} km)",
+        f"🧪 <b>Ön-Mekanizma:</b> {mech_badge}",
+        f"💡 <b>Analiz:</b> {reason}",
+        "",
+        f"📉 <b>Deprem Öncesi b-Analizi (<code>{node_key}</code>):</b>",
+        f"• Canlı b(60/30): <b>{b60} / {b30}</b> | b-pos: {b_pos}",
+        f"• Yerel Zemin: {b_baz} (Z={z_loc}) | Ulusal Baz: {b_prior} (Z={z_nat})",
+        f"⚡ <b>Faz 3 Sinyaller (Skor: {comp_score:.2f}):</b>",
+        (
+            f"• Öncü (7g/24s): {fore7d}/{fore24h} olay (Max M{max_fore7:.1f}) | "
+            f"ETAS: {etas_val} | STA/LTA: {sta_lta}"
+        ),
+        f"• Benioff: {benioff} | Sessizlik: {quies} | Derinlik Kayması: {dshift:+.1f} km",
+    ]
+
+    metrics = ev.get("metrics") or {}
+    traj = list(metrics.get("trajectory") or [])
+    if traj:
+        traj_parts = []
+        for pt in traj:
+            b_pt = _fmt_opt(pt.get("b_val"))
+            traj_parts.append(
+                f"{html.escape(str(pt.get('label', '-')))}: {int(pt.get('count_30d') or 0)} olay (b={b_pt})"
+            )
+        lines.append("📈 <b>Seyir:</b> " + " → ".join(traj_parts))
+
+    eff_ai = ai_commentary if ai_commentary is not None else ev.get("ai_autopsy_text")
+    if eff_ai:
+        safe_ai = html.escape(str(eff_ai).strip())
+        if len(safe_ai) > 950:
+            safe_ai = safe_ai[:947] + "..."
+        lines.append(f"\n🧠 <b>Gemini Sismik Otopsi Yorumu:</b>\n{safe_ai}")
+
+    if len(items) > 1:
+        lines.append("\n🗂️ <b>Diğer Son Otopsiler:</b>")
+        for extra in items[1:4]:
+            emag = float(extra.get("magnitude") or 0.0)
+            eloc = html.escape(str(extra.get("location") or "-"))
+            et = _format_event_time_tr(extra, hours=168)
+            emech = MECHANISM_LABELS_TR.get(str(extra.get("dominant_mechanism") or ""), "-")
+            lines.append(f"• <b>M{emag:.1f}</b> · {eloc} ({et}) — {emech}")
+
+    lines.append(
+        "\nℹ️ <i>Katı nedensellik (t &lt; t_olay) ile hesaplanan istatistiksel deprem-öncesi "
+        "otopsi kaydıdır; deterministik tahmin iddiası taşımaz.</i>"
+    )
+    return "\n".join(lines)
+
+
+def format_learning_status_message(status: dict[str, Any]) -> str:
+    """Format /ogrenme self-learning weights, mechanism counts, and adaptive baseline status."""
+    total = int(status.get("total_autopsies") or 0)
+    indep = int(status.get("independent_autopsies") or 0)
+    mech_counts = dict(status.get("mechanism_counts") or {})
+    weights = list(status.get("weights") or [])
+    adapt_cnt = int(status.get("adaptive_baseline_count") or 0)
+    adapt_ts = html.escape(str(status.get("adaptive_last_updated_tr") or "-"))
+
+    lines = [
+        "🧬 <b>Sismik Radar — Canlı Öz-Öğrenme &amp; Adaptif Zemin</b>",
+        "",
+        f"🔬 <b>Otopsi Havuzu:</b> {total} olay (Bağımsız ana şok: {indep})",
+        f"🧭 <b>Adaptif 0.25° Zemin:</b> {adapt_cnt} düğüm güncel (Son: {adapt_ts})",
+    ]
+
+    if mech_counts:
+        lines.append("\n📊 <b>Ön-Mekanizma Dağılımı:</b>")
+        for code, cnt in list(mech_counts.items())[:6]:
+            badge = MECHANISM_LABELS_TR.get(str(code), html.escape(str(code)))
+            lines.append(f"• {badge}: <b>{int(cnt)}</b>")
+
+    if weights:
+        lines.append("\n⚖️ <b>Öğrenilmiş Fiziksel Sinyal Ağırlıkları (Molchan Lift):</b>")
+        for idx, w in enumerate(weights[:7], start=1):
+            lbl = html.escape(str(w.get("label_tr") or w.get("signal_key") or "-"))
+            hit_pct = float(w.get("hit_rate") or 0.0) * 100.0
+            bg_pct = float(w.get("bg_rate") or 0.0) * 100.0
+            lift = float(w.get("lift") or 1.0)
+            wt_pct = float(w.get("learned_weight") or 0.0) * 100.0
+            lines.append(
+                f"{idx}. <b>{lbl}</b> — Ağırlık %{wt_pct:.0f} "
+                f"(İsabet %{hit_pct:.0f} / Baz %{bg_pct:.0f}, Lift {lift:.2f}x)"
+            )
+    else:
+        lines.append("\n<i>Henüz ağırlık kalibrasyonu için yeterli otopsi birikmedi.</i>")
+
+    lines.append(
+        "\nℹ️ <i>Her yeni M≥4.5 depremde Bayesci Lift ağırlıkları, 24 saatte bir adaptif "
+        "0.25° b-zeminleri otomatik güncellenir.</i>"
+    )
+    return "\n".join(lines)
+
+
 def _strip_bot_mention(cmd_token: str) -> str:
     return cmd_token.split("@", 1)[0].lower()
 
@@ -844,6 +1009,9 @@ def handle_telegram_command_rich(
     get_ai_commentary_fn: Callable[[dict], str | None] | None = None,
     get_recent_earthquakes_fn: Callable[[int], list[dict]] | None = None,
     get_system_status_fn: Callable[[], dict[str, Any]] | None = None,
+    get_autopsies_fn: Callable[[str], list[dict]] | None = None,
+    get_autopsy_ai_fn: Callable[[dict], str | None] | None = None,
+    get_learning_status_fn: Callable[[], dict[str, Any]] | None = None,
     public_base_url: str = "",
 ) -> dict[str, Any]:
     """Rich command router returning {'text': str, 'reply_markup': dict | None}."""
@@ -867,6 +1035,35 @@ def handle_telegram_command_rich(
                 "reply_markup": None,
             }
         return {"text": format_system_status_message(get_system_status_fn()), "reply_markup": None}
+
+    if head in ("/otopsi", "/rontgen"):
+        if get_autopsies_fn is None:
+            return {
+                "text": "⚠️ Sismik otopsi modülü şu anda yapılandırılmamış.",
+                "reply_markup": None,
+            }
+        region_q = " ".join(parts[1:]).strip()
+        items = list(get_autopsies_fn(region_q) or [])
+        ai_txt: str | None = None
+        if items and get_autopsy_ai_fn is not None:
+            ai_txt = items[0].get("ai_autopsy_text")
+            if not ai_txt:
+                try:
+                    ai_txt = get_autopsy_ai_fn(items[0])
+                except Exception:
+                    ai_txt = None
+        return {
+            "text": format_autopsy_message(items, region_query=region_q, ai_commentary=ai_txt),
+            "reply_markup": None,
+        }
+
+    if head in ("/ogrenme", "/model", "/learning"):
+        if get_learning_status_fn is None:
+            return {
+                "text": "⚠️ Öz-öğrenme durumu şu anda yapılandırılmamış.",
+                "reply_markup": None,
+            }
+        return {"text": format_learning_status_message(get_learning_status_fn()), "reply_markup": None}
 
     if head in ("/son", "/sondepremler", "/depremler", "/enbuyuk", "/pik", "/buyuk"):
         is_largest = head in ("/enbuyuk", "/pik", "/buyuk")
@@ -978,6 +1175,9 @@ def handle_telegram_command(
     get_ai_commentary_fn: Callable[[dict], str | None] | None = None,
     get_recent_earthquakes_fn: Callable[[int], list[dict]] | None = None,
     get_system_status_fn: Callable[[], dict[str, Any]] | None = None,
+    get_autopsies_fn: Callable[[str], list[dict]] | None = None,
+    get_autopsy_ai_fn: Callable[[dict], str | None] | None = None,
+    get_learning_status_fn: Callable[[], dict[str, Any]] | None = None,
     public_base_url: str = "",
 ) -> str:
     """Pure command router for incoming Telegram messages (text-only wrapper)."""
@@ -989,6 +1189,9 @@ def handle_telegram_command(
         get_ai_commentary_fn=get_ai_commentary_fn,
         get_recent_earthquakes_fn=get_recent_earthquakes_fn,
         get_system_status_fn=get_system_status_fn,
+        get_autopsies_fn=get_autopsies_fn,
+        get_autopsy_ai_fn=get_autopsy_ai_fn,
+        get_learning_status_fn=get_learning_status_fn,
         public_base_url=public_base_url,
     )
     return str(result.get("text") or "")
@@ -1047,7 +1250,10 @@ async def telegram_polling_loop(
         return
 
     await asyncio.to_thread(register_bot_commands, token)
-    print("Telegram komut dinleyicisi başlatıldı (/son, /enbuyuk, /durum, /yorum, /ozet, /sistem, /yardim).")
+    print(
+        "Telegram komut dinleyicisi başlatıldı "
+        "(/son, /enbuyuk, /durum, /yorum, /otopsi, /ogrenme, /ozet, /sistem, /yardim)."
+    )
     offset: int | None = None
 
     while True:
