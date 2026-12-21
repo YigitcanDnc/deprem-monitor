@@ -790,13 +790,19 @@ def evaluate_region_nodes(
         evaluated.append(node_payload)
 
     severity_rank = {"red": 0, "orange": 1, "yellow": 2, "normal": 3, "insufficient": 4}
-    evaluated.sort(
-        key=lambda item: (
-            severity_rank.get(item["alert_level"], 9),
-            item["z_score"] if item["z_score"] is not None else 999.0,
-            -item["events_30d"],
-        )
-    )
+
+    def _region_node_sort_key(item: dict) -> tuple:
+        lvl = item["alert_level"]
+        rank = severity_rank.get(lvl, 9)
+        e7 = int(item.get("events_7d") or 0)
+        m7 = float(item.get("max_mag_7d") or 0.0)
+        e30 = int(item.get("events_30d") or 0)
+        z_val = float(item["z_score"]) if item.get("z_score") is not None else 999.0
+        if lvl in ("red", "orange", "yellow"):
+            return (rank, z_val, -e7, -m7, -e30)
+        return (rank, -e7, -m7, -e30, z_val)
+
+    evaluated.sort(key=_region_node_sort_key)
 
     return {
         "found": True,

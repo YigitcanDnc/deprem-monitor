@@ -149,7 +149,7 @@ MACRO_REGIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "ege": (
         "Ege Bölgesi",
-        ("izmir", "manisa", "aydin", "denizli", "mugla", "usak", "kutahya", "afyon", "ege"),
+        ("izmir", "manisa", "aydin", "denizli", "mugla", "usak", "kutahya", "afyon", "afyonkarahisar", "ege"),
     ),
     "akdeniz": (
         "Akdeniz Bölgesi",
@@ -187,6 +187,42 @@ def normalize_tr(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+KNOWN_PROVINCE_NORMS: frozenset[str] = frozenset(
+    norm
+    for norm in (normalize_tr(v[0].split("(", 1)[0]) for v in PROVINCE_CENTERS.values())
+    if norm
+)
+
+
+def _tokenize_norm(text_norm: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text_norm)
+
+
+def _matches_query_phrase(text_norm: str, query_norm: str) -> bool:
+    words = _tokenize_norm(text_norm)
+    q_words = _tokenize_norm(query_norm)
+    if not words or not q_words:
+        return False
+    if len(q_words) == 1:
+        return q_words[0] in words
+    q_len = len(q_words)
+    return any(words[i : i + q_len] == q_words for i in range(len(words) - q_len + 1))
+
+
+def _extract_paren_provinces_norm(raw_location: str) -> set[str]:
+    found: set[str] = set()
+    for group in re.findall(r"\(([^()]+)\)", str(raw_location or "")):
+        inner = normalize_tr(group)
+        if not inner:
+            continue
+        if inner in KNOWN_PROVINCE_NORMS:
+            found.add(inner)
+        for tok in _tokenize_norm(inner):
+            if tok in KNOWN_PROVINCE_NORMS:
+                found.add(tok)
+    return found
+
+
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     la1, lo1, la2, lo2 = map(math.radians, (lat1, lon1, lat2, lon2))
     dlat = la2 - la1
@@ -218,7 +254,7 @@ def _nearest_nodes(
 def resolve_region_nodes(
     query: str,
     node_baselines: dict[str, dict],
-    max_nodes: int = 8,
+    max_nodes: int = 32,
 ) -> tuple[str, list[str]]:
     """Resolve user region query (city, district, macro-region, or lat/lon) into ZMAP node keys."""
     raw = str(query or "").strip()
@@ -232,9 +268,12 @@ def resolve_region_nodes(
         lon = float(coord_match.group(2))
         if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
             exact_key = f"{lat:.2f},{lon:.2f}"
-            keys = _nearest_nodes(lat, lon, node_baselines, radius_km=75.0, fallback_radius_km=120.0, limit=max_nodes)
+            coord_limit = min(max_nodes, 8)
+            keys = _nearest_nodes(
+                lat, lon, node_baselines, radius_km=75.0, fallback_radius_km=120.0, limit=coord_limit
+            )
             if exact_key in node_baselines and exact_key not in keys:
-                keys = [exact_key] + keys[: max(0, max_nodes - 1)]
+                keys = [exact_key] + keys[: max(0, coord_limit - 1)]
             elif exact_key in node_baselines and keys[0] != exact_key:
                 keys.remove(exact_key)
                 keys.insert(0, exact_key)
@@ -247,30 +286,69 @@ def resolve_region_nodes(
     # 2. Macro-region lookup
     if norm_q in MACRO_REGIONS:
         label, province_tokens = MACRO_REGIONS[norm_q]
+        token_set = set(province_tokens)
         matched: list[str] = []
         for key, meta in sorted(node_baselines.items()):
             hint_norm = normalize_tr(meta.get("location_hint", ""))
-            if any(tok in hint_norm for tok in province_tokens):
+            if set(_tokenize_norm(hint_norm)) & token_set:
                 matched.append(key)
-        macro_cap = max(max_nodes, 25)
+        macro_cap = max(max_nodes, 32)
         return label, matched[:macro_cap]
 
-    # 3. Direct normalized substring match on node location_hint
+    # 3. Direct token/phrase match & 4. Province center lookup
+    prov_entry = PROVINCE_CENTERS.get(norm_q)
+    prov_canonical_norm = normalize_tr(prov_entry[0].split("(", 1)[0]) if prov_entry else ""
+
+    paren_prov_matches: list[str] = []
     direct_matches: list[str] = []
     for key, meta in sorted(node_baselines.items()):
-        hint_norm = normalize_tr(meta.get("location_hint", ""))
-        if norm_q and norm_q in hint_norm:
+        raw_hint = meta.get("location_hint", "")
+        hint_norm = normalize_tr(raw_hint)
+        if prov_canonical_norm and prov_canonical_norm in _extract_paren_provinces_norm(raw_hint):
+            paren_prov_matches.append(key)
+        if _matches_query_phrase(hint_norm, norm_q) or (
+            prov_canonical_norm and _matches_query_phrase(hint_norm, prov_canonical_norm)
+        ):
             direct_matches.append(key)
 
-    # 4. Province center lookup / enrichment
-    prov_entry = PROVINCE_CENTERS.get(norm_q)
+    if prov_entry is None and not direct_matches:
+        q_words = _tokenize_norm(norm_q)
+        if len(q_words) == 1 and len(q_words[0]) >= 5:
+            for key, meta in sorted(node_baselines.items()):
+                hint_norm = normalize_tr(meta.get("location_hint", ""))
+                if any(w.startswith(q_words[0]) for w in _tokenize_norm(hint_norm)):
+                    direct_matches.append(key)
+
     if prov_entry is not None:
         prov_label, plat, plon = prov_entry
-        nearby = _nearest_nodes(plat, plon, node_baselines, radius_km=75.0, fallback_radius_km=110.0, limit=max_nodes)
+
+        def _dist_key(k: str) -> tuple[float, str]:
+            meta = node_baselines[k]
+            return (_haversine_km(plat, plon, float(meta["lat"]), float(meta["lon"])), k)
+
+        paren_prov_matches.sort(key=_dist_key)
+        direct_only = [k for k in direct_matches if k not in paren_prov_matches]
+        direct_only.sort(key=_dist_key)
+
         merged: list[str] = []
-        for k in direct_matches + nearby:
+        for k in paren_prov_matches + direct_only:
             if k not in merged:
                 merged.append(k)
+
+        if len(merged) < 3:
+            nearby = _nearest_nodes(
+                plat, plon, node_baselines, radius_km=75.0, fallback_radius_km=110.0, limit=max_nodes
+            )
+            for k in nearby:
+                if k in merged:
+                    continue
+                hint_provs = _extract_paren_provinces_norm(node_baselines[k].get("location_hint", ""))
+                if hint_provs and prov_canonical_norm not in hint_provs:
+                    continue
+                merged.append(k)
+            if not merged:
+                merged = list(nearby)
+
         return prov_label, merged[:max_nodes]
 
     if direct_matches:
@@ -449,6 +527,25 @@ def format_region_status_message(
             sub_parts.append(f"{n_loc} ({n_z})")
         lines.append("🧭 <b>Yakın Düğümler:</b> " + " · ".join(sub_parts))
 
+    if "recent_earthquakes" in report:
+        recent_eqs = list(report.get("recent_earthquakes") or [])
+        c72 = int(report.get("recent_72h_count") if report.get("recent_72h_count") is not None else len(recent_eqs))
+        c24 = int(report.get("recent_24h_count") or 0)
+        mmax72 = float(report.get("recent_max_mag_72h") or 0.0)
+        if recent_eqs:
+            lines.append(
+                f"\n🌋 <b>Bölgede Son Depremler (72s: {c72} olay · 24s: {c24} · Max M{mmax72:.1f}):</b>"
+            )
+            for ev in recent_eqs[:5]:
+                mag = float(ev.get("magnitude") or 0.0)
+                depth = float(ev.get("depth") or 0.0)
+                ev_loc = html.escape(str(ev.get("location") or "Bilinmeyen Konum"))
+                t_str = _format_event_time_tr(ev, hours=72)
+                icon = _mag_emoji(mag)
+                lines.append(f"• {icon} <b>M{mag:.1f}</b> · {ev_loc} — {t_str} ({depth:.1f} km)")
+        elif c72 == 0:
+            lines.append("\n🌋 <b>Bölgede Son Depremler (72s):</b> Kayıtlı AFAD depremi yok")
+
     if ai_commentary:
         safe_ai = html.escape(str(ai_commentary).strip())
         if len(safe_ai) > 1200:
@@ -513,7 +610,7 @@ def parse_recent_args(
 
 
 def filter_earthquakes_by_region(events: list[dict], region_query: str) -> list[dict]:
-    """Filter earthquake dicts by macro-region, normalized location, or 75 km province radius."""
+    """Filter earthquake dicts by macro-region, token/phrase location, or 75 km province radius."""
     raw_q = str(region_query or "").strip()
     if not raw_q:
         return list(events)
@@ -524,10 +621,11 @@ def filter_earthquakes_by_region(events: list[dict], region_query: str) -> list[
 
     if norm_q in MACRO_REGIONS:
         _, province_tokens = MACRO_REGIONS[norm_q]
+        token_set = set(province_tokens)
         out: list[dict] = []
         for ev in events:
             loc_norm = normalize_tr(ev.get("location", ""))
-            if any(tok in loc_norm for tok in province_tokens):
+            if set(_tokenize_norm(loc_norm)) & token_set:
                 out.append(ev)
         return out
 
@@ -535,11 +633,17 @@ def filter_earthquakes_by_region(events: list[dict], region_query: str) -> list[
     prov_norm = normalize_tr(prov_entry[0].split("(", 1)[0]) if prov_entry else ""
     out = []
     for ev in events:
-        loc_norm = normalize_tr(ev.get("location", ""))
-        if norm_q in loc_norm or (prov_norm and prov_norm in loc_norm):
+        raw_loc = str(ev.get("location") or "")
+        loc_norm = normalize_tr(raw_loc)
+        if _matches_query_phrase(loc_norm, norm_q) or (
+            prov_norm and _matches_query_phrase(loc_norm, prov_norm)
+        ):
             out.append(ev)
             continue
         if prov_entry is not None:
+            paren_provs = _extract_paren_provinces_norm(raw_loc)
+            if paren_provs and prov_norm not in paren_provs:
+                continue
             try:
                 lat = float(ev.get("latitude"))
                 lon = float(ev.get("longitude"))
@@ -547,6 +651,15 @@ def filter_earthquakes_by_region(events: list[dict], region_query: str) -> list[
                     out.append(ev)
             except (TypeError, ValueError):
                 continue
+
+    if not out and prov_entry is None:
+        q_words = _tokenize_norm(norm_q)
+        if len(q_words) == 1 and len(q_words[0]) >= 5:
+            for ev in events:
+                loc_norm = normalize_tr(ev.get("location", ""))
+                if any(w.startswith(q_words[0]) for w in _tokenize_norm(loc_norm)):
+                    out.append(ev)
+
     return out
 
 

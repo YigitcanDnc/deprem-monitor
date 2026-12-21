@@ -936,6 +936,195 @@ class TestTelegramRegionBotOffline(unittest.TestCase):
         self.assertIn("1900–2011 Tarihsel Deprem Hafızası", kwargs["input"])
         self.assertIn("1999 M7.4", kwargs["input"])
 
+    def test_van_word_boundary_and_full_province_resolution(self) -> None:
+        def _mk_node(key: str, lat: float, lon: float, hint: str) -> dict:
+            return {
+                "node_key": key,
+                "lat": lat,
+                "lon": lon,
+                "mc": 1.6,
+                "b_baseline": 0.85,
+                "sigma_baseline": 0.05,
+                "sigma_natural": 0.08,
+                "b_pos_baseline": 0.85,
+                "location_hint": hint,
+            }
+
+        van_and_traps = {
+            "37.50,39.00": _mk_node("37.50,39.00", 37.50, 39.00, "Hilvan (Şanlıurfa)"),
+            "38.25,42.25": _mk_node("38.25,42.25", 38.25, 42.25, "Şirvan (Siirt)"),
+            "38.50,42.25": _mk_node("38.50,42.25", 38.50, 42.25, "Tatvan (Bitlis)"),
+            "40.75,30.25": _mk_node("40.75,30.25", 40.75, 30.25, "Serdivan (Sakarya)"),
+            "38.45,27.12": _mk_node("38.45,27.12", 38.45, 27.12, "Karşıyaka (İzmir)"),
+            "40.40,26.67": _mk_node("40.40,26.67", 40.40, 26.67, "Gelibolu (Çanakkale)"),
+            "38.00,42.75": _mk_node("38.00,42.75", 38.00, 42.75, "Bahçesaray (Van)"),
+            "38.00,43.00": _mk_node("38.00,43.00", 38.00, 43.00, "Çatak (Van)"),
+            "38.00,43.25": _mk_node("38.00,43.25", 38.00, 43.25, "Gürpınar (Van)"),
+            "38.25,42.75": _mk_node("38.25,42.75", 38.25, 42.75, "Gevaş (Van)"),
+            "38.50,43.50": _mk_node("38.50,43.50", 38.50, 43.50, "İpekyolu (Van)"),
+            "38.75,43.25": _mk_node("38.75,43.25", 38.75, 43.25, "Tuşba (Van)"),
+            "39.00,43.25": _mk_node("39.00,43.25", 39.00, 43.25, "Erciş (Van)"),
+            "39.00,43.75": _mk_node("39.00,43.75", 39.00, 43.75, "Muradiye (Van)"),
+            "38.75,44.00": _mk_node("38.75,44.00", 38.75, 44.00, "Özalp (Van)"),
+            "39.25,44.00": _mk_node("39.25,44.00", 39.25, 44.00, "Çaldıran (Van)"),
+        }
+
+        lbl, van_keys = telegram_bot.resolve_region_nodes("Van", van_and_traps)
+        self.assertEqual(lbl, "Van")
+        self.assertGreaterEqual(len(van_keys), 10)
+        for expected_key in ("38.75,43.25", "38.50,43.50", "39.00,43.25", "39.25,44.00"):
+            self.assertIn(expected_key, van_keys)
+        for trap_key in ("37.50,39.00", "38.25,42.25", "38.50,42.25", "40.75,30.25"):
+            self.assertNotIn(trap_key, van_keys)
+
+        _, kars_keys = telegram_bot.resolve_region_nodes("Kars", van_and_traps)
+        self.assertNotIn("38.45,27.12", kars_keys)
+        _, bolu_keys = telegram_bot.resolve_region_nodes("Bolu", van_and_traps)
+        self.assertNotIn("40.40,26.67", bolu_keys)
+
+        sample_evs = [
+            {"event_id": "v1", "location": "Tuşba (Van)", "latitude": 38.55, "longitude": 43.35, "magnitude": 4.1},
+            {"event_id": "v2", "location": "Erciş (Van)", "latitude": 39.03, "longitude": 43.36, "magnitude": 3.3},
+            {"event_id": "t1", "location": "Hilvan (Şanlıurfa)", "latitude": 37.58, "longitude": 38.95, "magnitude": 3.9},
+            {"event_id": "t2", "location": "Şirvan (Siirt)", "latitude": 38.06, "longitude": 42.02, "magnitude": 3.1},
+            {"event_id": "t3", "location": "Tatvan (Bitlis)", "latitude": 38.50, "longitude": 42.75, "magnitude": 3.0},
+        ]
+        filtered = telegram_bot.filter_earthquakes_by_region(sample_evs, "Van")
+        self.assertEqual([e["event_id"] for e in filtered], ["v1", "v2"])
+
+    def test_yorum_van_includes_recent_earthquakes_in_message_and_ai_prompt(self) -> None:
+        def _mk_node(key: str, lat: float, lon: float, hint: str) -> dict:
+            return {
+                "node_key": key,
+                "lat": lat,
+                "lon": lon,
+                "mc": 1.6,
+                "b_baseline": 0.85,
+                "sigma_baseline": 0.05,
+                "sigma_natural": 0.08,
+                "b_pos_baseline": 0.85,
+                "location_hint": hint,
+            }
+
+        van_baselines = {
+            "37.50,39.00": _mk_node("37.50,39.00", 37.50, 39.00, "Hilvan (Şanlıurfa)"),
+            "38.25,42.25": _mk_node("38.25,42.25", 38.25, 42.25, "Şirvan (Siirt)"),
+            "38.00,42.75": _mk_node("38.00,42.75", 38.00, 42.75, "Bahçesaray (Van)"),
+            "38.00,43.00": _mk_node("38.00,43.00", 38.00, 43.00, "Çatak (Van)"),
+            "38.00,43.25": _mk_node("38.00,43.25", 38.00, 43.25, "Gürpınar (Van)"),
+            "38.25,42.75": _mk_node("38.25,42.75", 38.25, 42.75, "Gevaş (Van)"),
+            "38.50,43.50": _mk_node("38.50,43.50", 38.50, 43.50, "İpekyolu (Van)"),
+            "38.75,43.25": _mk_node("38.75,43.25", 38.75, 43.25, "Tuşba (Van)"),
+            "39.00,43.25": _mk_node("39.00,43.25", 39.00, 43.25, "Erciş (Van)"),
+            "39.00,43.75": _mk_node("39.00,43.75", 39.00, 43.75, "Muradiye (Van)"),
+            "38.75,44.00": _mk_node("38.75,44.00", 38.75, 44.00, "Özalp (Van)"),
+            "39.25,44.00": _mk_node("39.25,44.00", 39.25, 44.00, "Çaldıran (Van)"),
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "van_yorum.db")
+            catalog_db.init_db(db_path)
+            now_utc = datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None)
+            with catalog_db.open_connection(db_path) as conn:
+                catalog_db.upsert_events(
+                    conn,
+                    [
+                        {
+                            "eventID": "van-1",
+                            "dt_utc": now_utc - timedelta(hours=2),
+                            "latitude": 38.75,
+                            "longitude": 43.25,
+                            "depth": 8.0,
+                            "magnitude": 4.1,
+                            "type": "ML",
+                            "location": "Tuşba (Van)",
+                        },
+                        {
+                            "eventID": "van-2",
+                            "dt_utc": now_utc - timedelta(hours=5),
+                            "latitude": 39.03,
+                            "longitude": 43.36,
+                            "depth": 7.0,
+                            "magnitude": 3.3,
+                            "type": "ML",
+                            "location": "Erciş (Van)",
+                        },
+                        {
+                            "eventID": "trap-hilvan",
+                            "dt_utc": now_utc - timedelta(hours=1),
+                            "latitude": 37.58,
+                            "longitude": 38.95,
+                            "depth": 10.0,
+                            "magnitude": 3.9,
+                            "type": "ML",
+                            "location": "Hilvan (Şanlıurfa)",
+                        },
+                    ],
+                )
+
+            fake_client = MagicMock()
+            fake_interaction = MagicMock()
+            fake_interaction.output_text = "Özet: Rutin İzleme — Van Tuşba M4.1 sarsıntısı izleniyor.\n\nDetay."
+            fake_client.interactions.create.return_value = fake_interaction
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SISMIK_DB_PATH": db_path,
+                        "SISMIK_HARNESS_OFFLINE": "0",
+                        "GEMINI_API_KEY": "DUMMY_TEST_KEY_NOT_REAL",
+                        "GEMINI_MODEL": "gemini-4-hydrogen",
+                    },
+                ),
+                patch.dict(api.baseline_nodes_025, van_baselines, clear=True),
+                patch.dict(api._ai_cache, {}, clear=True),
+                patch.object(api, "_get_genai_client", return_value=fake_client),
+                patch.object(api, "fetch_live_data", return_value=None) as mock_fetch,
+            ):
+                res1 = asyncio.run(api._handle_telegram_command_async("/yorum Van"))
+                mock_fetch.assert_called_with(force=True)
+
+                txt1 = res1["text"]
+                self.assertIn("Bölge Durumu: Van", txt1)
+                self.assertIn("Tuşba (Van)", txt1)
+                self.assertIn("Bölgede Son Depremler", txt1)
+                self.assertIn("M4.1", txt1)
+                self.assertIn("M3.3", txt1)
+                self.assertIn("Erciş (Van)", txt1)
+                self.assertNotIn("Hilvan", txt1)
+
+                self.assertEqual(fake_client.interactions.create.call_count, 1)
+                _, kwargs1 = fake_client.interactions.create.call_args
+                self.assertEqual(kwargs1["model"], "gemini-4-hydrogen")
+                self.assertIn("M4.1", kwargs1["input"])
+                self.assertIn("Tuşba (Van)", kwargs1["input"])
+                self.assertIn("M3.3", kwargs1["input"])
+                self.assertIn("Erciş (Van)", kwargs1["input"])
+
+                with catalog_db.open_connection(db_path) as conn:
+                    catalog_db.upsert_events(
+                        conn,
+                        [
+                            {
+                                "eventID": "van-3",
+                                "dt_utc": now_utc - timedelta(minutes=30),
+                                "latitude": 38.76,
+                                "longitude": 43.26,
+                                "depth": 6.5,
+                                "magnitude": 4.4,
+                                "type": "ML",
+                                "location": "Tuşba (Van)",
+                            }
+                        ],
+                    )
+
+                res2 = asyncio.run(api._handle_telegram_command_async("/yorum Van"))
+                self.assertIn("M4.4", res2["text"])
+                self.assertEqual(fake_client.interactions.create.call_count, 2)
+                _, kwargs2 = fake_client.interactions.create.call_args
+                self.assertIn("M4.4", kwargs2["input"])
+
 
 class TestHistoricalMemoryOffline(unittest.TestCase):
     def test_static_catalog_integrity_and_polygon(self) -> None:
