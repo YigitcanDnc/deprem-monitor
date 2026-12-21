@@ -9,7 +9,10 @@ User=yigitcan_dincoglu
 Group=yigitcan_dincoglu
 WorkingDirectory=/home/yigitcan_dincoglu/deprem-monitor
 EnvironmentFile=/home/yigitcan_dincoglu/deprem-monitor/.env
+# Caddy veya Nginx reverse proxy kurulduğunda --host 127.0.0.1 olarak güncelleyin
 ExecStart=/home/yigitcan_dincoglu/deprem-monitor/venv/bin/uvicorn api:app --host 0.0.0.0 --port 8000
+NoNewPrivileges=true
+PrivateTmp=true
 Restart=always
 RestartSec=10
 StandardOutput=append:/home/yigitcan_dincoglu/deprem-monitor/sismik-radar.log

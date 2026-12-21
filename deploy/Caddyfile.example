@@ -1,0 +1,23 @@
+# Sismik Radar — Caddy Reverse Proxy Şablonu (Otomatik HTTPS / Let's Encrypt)
+# Kullanım:
+#   1. Alan adınızı DNS üzerinden VM IP'sine (136.119.216.188) yönlendirin.
+#   2. Aşağıdaki 'radar.example.com' yerine kendi alan adınızı yazın ve /etc/caddy/Caddyfile dosyasına kopyalayın.
+#   3. .env içinde PUBLIC_BASE_URL=https://radar.example.com ve TRUST_PROXY_HEADERS=1 ayarlayın.
+#   4. deploy/sismik-radar.service içinde uvicorn --host 127.0.0.1 --port 8000 kullanın.
+
+radar.example.com {
+    encode gzip
+
+    request_body {
+        max_size 6MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    }
+
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
