@@ -25,6 +25,7 @@ RECEIPT_PATH = REPO_ROOT / ".agent" / "receipt.json"
 
 PYTHON_FILES_TO_COMPILE = [
     "api.py",
+    "autopsy_learning.py",
     "catalog_db.py",
     "historical_memory.py",
     "faz3_features.py",
@@ -34,6 +35,7 @@ PYTHON_FILES_TO_COMPILE = [
     "scripts/backfill_afad.py",
     "scripts/build_historical_major.py",
     "scripts/build_node_baselines.py",
+    "scripts/inspect_pre_event.py",
     "scripts/run_faz2_backtest.py",
     "scripts/run_faz3_backtest.py",
     "scripts/verify_harness.py",
@@ -44,6 +46,7 @@ PYTHON_FILES_TO_COMPILE = [
 
 ACTIVE_SDK_FILES = [
     "api.py",
+    "autopsy_learning.py",
     "catalog_db.py",
     "historical_memory.py",
     "faz3_features.py",
@@ -53,6 +56,7 @@ ACTIVE_SDK_FILES = [
 
 SECRET_SCAN_FILES = [
     "api.py",
+    "autopsy_learning.py",
     "catalog_db.py",
     "historical_memory.py",
     "faz3_features.py",
@@ -64,6 +68,7 @@ SECRET_SCAN_FILES = [
     "scripts/backfill_afad.py",
     "scripts/build_historical_major.py",
     "scripts/build_node_baselines.py",
+    "scripts/inspect_pre_event.py",
     "scripts/run_faz3_backtest.py",
     "scripts/verify_harness.py",
     "tests/test_smoke.py",

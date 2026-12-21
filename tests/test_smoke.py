@@ -26,12 +26,14 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import api  # noqa: E402
+import autopsy_learning  # noqa: E402
 import catalog_db  # noqa: E402
 import faz3_features  # noqa: E402
 import historical_memory  # noqa: E402
 import seismic_engine  # noqa: E402
 import telegram_bot  # noqa: E402
 from scripts import build_historical_major  # noqa: E402
+from scripts import inspect_pre_event  # noqa: E402
 
 
 def _load_module(name: str, file_path: Path):
@@ -1390,6 +1392,251 @@ class TestSecurityHardeningOffline(unittest.TestCase):
         )
         self.assertNotEqual(preflight.headers.get("access-control-allow-origin"), "https://evil.example")
         self.assertNotEqual(preflight.headers.get("access-control-allow-credentials"), "true")
+
+
+class TestAutopsyAndSelfLearningOffline(unittest.TestCase):
+    def _seed_muradiye_scenario_db(self, db_path: str) -> tuple[dict[str, dict], datetime]:
+        catalog_db.init_db(db_path)
+        now_utc = datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None)
+        t0 = now_utc - timedelta(hours=12)
+
+        baselines = {
+            "39.00,43.75": {
+                "node_key": "39.00,43.75",
+                "lat": 39.00,
+                "lon": 43.75,
+                "mc": 1.6,
+                "b_baseline": 0.724,
+                "b_static": 0.724,
+                "b_prior": 0.8701,
+                "sigma_baseline": 0.0281,
+                "sigma_natural": 0.122,
+                "b_pos_baseline": 0.7511,
+                "location_hint": "Muradiye (Van)",
+            },
+            "38.75,43.25": {
+                "node_key": "38.75,43.25",
+                "lat": 38.75,
+                "lon": 43.25,
+                "mc": 1.6,
+                "b_baseline": 0.76,
+                "b_static": 0.76,
+                "b_prior": 0.8701,
+                "sigma_baseline": 0.04,
+                "sigma_natural": 0.10,
+                "b_pos_baseline": 0.78,
+                "location_hint": "Tuşba (Van)",
+            },
+        }
+
+        mag_cycle = [1.6, 1.7, 1.8, 1.9, 2.1, 2.3, 2.6, 3.0, 3.3]
+        offsets = [(0.14, 0.14), (-0.14, 0.14), (-0.14, -0.14), (0.14, -0.14)]
+        events: list[dict] = []
+
+        # 64 earlier pre-event quakes (145d .. 10d before t0) scattered so Uhrhammer keeps them all
+        for idx in range(64):
+            d_la, d_lo = offsets[idx % 4]
+            days_before = 145 - (idx * 2)
+            events.append(
+                {
+                    "eventID": f"pre-{idx}",
+                    "dt_utc": t0 - timedelta(days=days_before),
+                    "latitude": 39.00 + d_la,
+                    "longitude": 43.75 + d_lo,
+                    "depth": 9.0 + (idx % 3),
+                    "magnitude": mag_cycle[idx % len(mag_cycle)],
+                    "type": "ML",
+                    "location": "Muradiye (Van)",
+                }
+            )
+
+        # Exactly 1 small foreshock inside last 7 days before t0
+        events.append(
+            {
+                "eventID": "pre-7d-only",
+                "dt_utc": t0 - timedelta(days=3),
+                "latitude": 39.02,
+                "longitude": 43.76,
+                "depth": 8.0,
+                "magnitude": 2.1,
+                "type": "ML",
+                "location": "Muradiye (Van)",
+            }
+        )
+
+        # Target M5.7 Muradiye mainshock at t0
+        events.append(
+            {
+                "eventID": "van-m57-target",
+                "dt_utc": t0,
+                "latitude": 39.00,
+                "longitude": 43.75,
+                "depth": 10.2,
+                "magnitude": 5.7,
+                "type": "Mw",
+                "location": "Muradiye (Van)",
+            }
+        )
+
+        # Post-event aftershocks + synthetic M6.5 future leak event at t0 + 2h (MUST NOT leak into t < t0!)
+        events.append(
+            {
+                "eventID": "future-leak-65",
+                "dt_utc": t0 + timedelta(hours=2),
+                "latitude": 39.01,
+                "longitude": 43.76,
+                "depth": 10.0,
+                "magnitude": 6.5,
+                "type": "Mw",
+                "location": "Muradiye (Van)",
+            }
+        )
+        for idx in range(20):
+            events.append(
+                {
+                    "eventID": f"after-{idx}",
+                    "dt_utc": t0 + timedelta(hours=3, minutes=idx * 10),
+                    "latitude": 39.01,
+                    "longitude": 43.74,
+                    "depth": 8.5,
+                    "magnitude": 2.4 + 0.1 * (idx % 5),
+                    "type": "ML",
+                    "location": "Muradiye (Van)",
+                }
+            )
+
+        with catalog_db.open_connection(db_path) as conn:
+            catalog_db.upsert_events(conn, events)
+
+        return baselines, t0
+
+    def test_muradiye_chronic_low_b_autopsy_and_strict_causality(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "autopsy_muradiye.db")
+            baselines, _ = self._seed_muradiye_scenario_db(db_path)
+
+            with catalog_db.open_connection(db_path) as conn:
+                res = autopsy_learning.run_incremental_autopsy_and_learning(
+                    conn, baselines, min_mag=4.5, lookback_days=365
+                )
+                self.assertEqual(res["total_autopsies"], 2)
+
+                autopsies = catalog_db.get_event_autopsies(conn, limit=10, min_mag=4.5)
+                target = next(a for a in autopsies if a["event_id"] == "van-m57-target")
+
+                self.assertEqual(target["nearest_node_key"], "39.00,43.75")
+                self.assertIsNotNone(target["b_live_60"])
+                self.assertLess(target["b_live_60"], 0.72)
+                self.assertLessEqual(target["z_national"], -1.5)
+                self.assertGreater(target["z_local"], -2.0)
+                self.assertEqual(target["dominant_mechanism"], "chronic_low_b_masked")
+
+                # Strict causality check: future M6.5 + aftershocks must not leak into t < t0
+                self.assertEqual(target["foreshock_count_7d"], 1)
+                self.assertAlmostEqual(target["max_foreshock_mag_7d"], 2.1, places=1)
+
+            # Read-only CLI inspector must return identical diagnosis without mutating DB
+            cli_items = inspect_pre_event.inspect_events(
+                db_path=db_path,
+                baselines=baselines,
+                event_id="van-m57-target",
+                sync_db=False,
+            )
+            self.assertEqual(len(cli_items), 1)
+            self.assertEqual(cli_items[0]["dominant_mechanism"], "chronic_low_b_masked")
+            self.assertEqual(cli_items[0]["foreshock_count_7d"], 1)
+
+    def test_online_weight_learning_and_adaptive_baselines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "learning_adapt.db")
+            baselines, _ = self._seed_muradiye_scenario_db(db_path)
+
+            with catalog_db.open_connection(db_path) as conn:
+                res = autopsy_learning.run_incremental_autopsy_and_learning(
+                    conn, baselines, min_mag=4.5, lookback_days=365
+                )
+                weights = res["weights"]
+                self.assertEqual(len(weights), 7)
+                self.assertAlmostEqual(sum(w["learned_weight"] for w in weights), 1.0, places=2)
+                for w in weights:
+                    self.assertGreaterEqual(w["hit_rate"], 0.0)
+                    self.assertLessEqual(w["hit_rate"], 1.0)
+                    self.assertGreaterEqual(w["bg_rate"], 0.0)
+                    self.assertLessEqual(w["bg_rate"], 1.0)
+                    self.assertGreater(w["lift"], 0.0)
+
+                adapt_res = autopsy_learning.refresh_adaptive_baselines(
+                    conn, baselines, min_catalog_events=50, shrink_k=200.0
+                )
+                self.assertGreaterEqual(adapt_res["updated_nodes"], 1)
+                stored_adapt = catalog_db.get_adaptive_baselines(conn)
+                self.assertIn("39.00,43.75", stored_adapt)
+                self.assertAlmostEqual(stored_adapt["39.00,43.75"]["b_static"], 0.724, places=3)
+                self.assertLess(
+                    stored_adapt["39.00,43.75"]["b_adaptive"],
+                    stored_adapt["39.00,43.75"]["b_static"],
+                )
+                self.assertAlmostEqual(
+                    baselines["39.00,43.75"]["b_baseline"],
+                    stored_adapt["39.00,43.75"]["b_adaptive"],
+                    places=4,
+                )
+
+    def test_telegram_otopsi_ogrenme_and_api_endpoints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "tg_api_autopsy.db")
+            baselines, _ = self._seed_muradiye_scenario_db(db_path)
+
+            fake_client = MagicMock()
+            fake_interaction = MagicMock()
+            fake_interaction.output_text = (
+                "Özet: Sismik Otopsi — Muradiye M5.7 kronik düşük b-zemini altında gelişti.\n\n"
+                "Erciş Fayı üzerindeki yerel zemin zaten 0.72 seviyesinde olduğu için ulusal Z=-1.7 "
+                "stresi işaret ederken yerel Z eşik altında kaldı."
+            )
+            fake_client.interactions.create.return_value = fake_interaction
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SISMIK_DB_PATH": db_path,
+                        "SISMIK_HARNESS_OFFLINE": "0",
+                        "GEMINI_API_KEY": "DUMMY_TEST_KEY_NOT_REAL",
+                        "GEMINI_MODEL": "gemini-4-hydrogen",
+                    },
+                ),
+                patch.dict(api.baseline_nodes_025, baselines, clear=True),
+                patch.dict(api._ai_cache, {}, clear=True),
+                patch.object(api, "_get_genai_client", return_value=fake_client),
+                patch.object(api, "fetch_live_data", return_value=None),
+            ):
+                otopsi_res = asyncio.run(api._handle_telegram_command_async("/otopsi Van"))
+                otopsi_txt = otopsi_res["text"]
+                self.assertIn("Sismik Otopsi", otopsi_txt)
+                self.assertIn("Muradiye (Van)", otopsi_txt)
+                self.assertIn("Kronik Düşük b-Zemin Maskelemesi", otopsi_txt)
+                self.assertIn("T-30g", otopsi_txt)
+                self.assertIn("Gemini Sismik Otopsi Yorumu", otopsi_txt)
+
+                ogrenme_res = asyncio.run(api._handle_telegram_command_async("/ogrenme"))
+                ogrenme_txt = ogrenme_res["text"]
+                self.assertIn("Canlı Öz-Öğrenme", ogrenme_txt)
+                self.assertIn("Molchan Lift", ogrenme_txt)
+
+                api._rate_limiter.reset()
+                client = TestClient(api.app)
+                r_aut = client.get("/api/autopsies?q=Van&limit=5")
+                self.assertEqual(r_aut.status_code, 200)
+                body_aut = r_aut.json()
+                self.assertGreaterEqual(body_aut["count"], 1)
+                self.assertTrue(any(a["event_id"] == "van-m57-target" for a in body_aut["autopsies"]))
+
+                r_lrn = client.get("/api/learning-status")
+                self.assertEqual(r_lrn.status_code, 200)
+                body_lrn = r_lrn.json()
+                self.assertEqual(body_lrn["total_autopsies"], 2)
+                self.assertEqual(len(body_lrn["weights"]), 7)
 
 
 if __name__ == "__main__":
