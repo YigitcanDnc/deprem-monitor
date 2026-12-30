@@ -546,7 +546,11 @@ def format_region_status_message(
                 ev_loc = html.escape(str(ev.get("location") or "Bilinmeyen Konum"))
                 t_str = _format_event_time_tr(ev, hours=72)
                 icon = _mag_emoji(mag)
-                lines.append(f"• {icon} <b>M{mag:.1f}</b> · {ev_loc} — {t_str} ({depth:.1f} km)")
+                prelim_tag = ""
+                if ev.get("is_preliminary"):
+                    src = html.escape(str(ev.get("source") or "KOERI"))
+                    prelim_tag = f" <i>[⏳ Ön Bildirim: {src} — AFAD bekleniyor]</i>"
+                lines.append(f"• {icon} <b>M{mag:.1f}</b> · {ev_loc} — {t_str} ({depth:.1f} km){prelim_tag}")
         elif c72 == 0:
             lines.append("\n🌋 <b>Bölgede Son Depremler (72s):</b> Kayıtlı AFAD depremi yok")
 
@@ -789,8 +793,13 @@ def format_recent_earthquakes_message(
         except (KeyError, TypeError, ValueError):
             pass
 
+        prelim_tag = ""
+        if ev.get("is_preliminary"):
+            src = html.escape(str(ev.get("source") or "KOERI"))
+            prelim_tag = f" · <i>⏳ Ön Bildirim ({src})</i>"
+
         lines.append(
-            f"{idx}. {icon} <b>M{mag:.1f}</b> · {loc}\n"
+            f"{idx}. {icon} <b>M{mag:.1f}</b> · {loc}{prelim_tag}\n"
             f"    🕒 {t_str} | 📏 {depth:.1f} km{map_link}"
         )
 

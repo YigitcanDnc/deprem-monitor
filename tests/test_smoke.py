@@ -30,6 +30,7 @@ import autopsy_learning  # noqa: E402
 import catalog_db  # noqa: E402
 import faz3_features  # noqa: E402
 import historical_memory  # noqa: E402
+import preliminary_feed  # noqa: E402
 import seismic_engine  # noqa: E402
 import telegram_bot  # noqa: E402
 from scripts import build_historical_major  # noqa: E402
@@ -1637,6 +1638,253 @@ class TestAutopsyAndSelfLearningOffline(unittest.TestCase):
                 body_lrn = r_lrn.json()
                 self.assertEqual(body_lrn["total_autopsies"], 2)
                 self.assertEqual(len(body_lrn["weights"]), 7)
+
+
+class TestPreliminaryFeed(unittest.TestCase):
+    def test_parse_koeri_lst0_and_timezone_conversion(self) -> None:
+        now_utc = datetime(2026, 12, 30, 7, 50, 0)
+        sample_lst0 = "\n".join([
+            "2026.12.30 10:38:46  38.7123   36.3845        5.0      -.-  3.5  3.6   PINARBASI (KAYSERI)                            İlksel",
+            "2026.12.30 09:55:10  38.9400   43.7100        8.2      2.4  -.-  -.-   MURADIYE (VAN)                                REVIZE01 (2026.12.30 10:02:00)",
+            "2026.12.30 05:00:00  38.7123   36.3845        5.0      -.-  3.1  -.-   ESKI OLAY (KAYSERI)                           İlksel",
+            "2026.12.30 10:40:00  48.0000   15.0000       10.0      -.-  4.2  -.-   OUT OF BBOX EUROPE                            İlksel",
+        ])
+        events = preliminary_feed.parse_koeri_lst0_text(
+            sample_lst0, now_utc=now_utc, lookback_hours=2.0
+        )
+        self.assertEqual(len(events), 2)
+
+        ev0 = events[0]
+        self.assertEqual(ev0["source"], "KOERI")
+        self.assertTrue(ev0["is_preliminary"])
+        self.assertEqual(ev0["timestamp"], "2026-12-30 10:38:46")
+        self.assertEqual(ev0["timestamp_utc"], "2026-12-30T07:38:46")
+        self.assertEqual(ev0["magnitude"], 3.6)
+        self.assertEqual(ev0["mag_type"], "MW")
+        self.assertEqual(ev0["location"], "PINARBASI (KAYSERI)")
+
+        ev1 = events[1]
+        self.assertEqual(ev1["magnitude"], 2.4)
+        self.assertEqual(ev1["mag_type"], "MD")
+        self.assertEqual(ev1["location"], "MURADIYE (VAN)")
+
+    def test_parse_emsc_geojson_and_node_enrichment(self) -> None:
+        now_utc = datetime(2026, 12, 30, 8, 0, 0)
+        baselines = {
+            "38.75,36.25": {
+                "lat": 38.75,
+                "lon": 36.25,
+                "mc": 1.5,
+                "b_baseline": 0.90,
+                "sigma_baseline": 0.05,
+                "sigma_natural": 0.10,
+                "n_long": 200,
+                "location_hint": "Pınarbaşı (Kayseri)",
+            }
+        }
+        payload = {
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [36.38, 38.72, -7.0]},
+                    "properties": {
+                        "time": "2026-12-30T07:38:50.5Z",
+                        "mag": 3.5,
+                        "magtype": "ml",
+                        "lat": 38.72,
+                        "lon": 36.38,
+                        "depth": 7.0,
+                        "flynn_region": "CENTRAL TURKEY",
+                        "unid": "20261230_0000101",
+                    },
+                },
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [10.0, 46.0, -5.0]},
+                    "properties": {
+                        "time": "2026-12-30T07:45:00Z",
+                        "mag": 4.0,
+                        "lat": 46.0,
+                        "lon": 10.0,
+                        "depth": 5.0,
+                        "flynn_region": "SWITZERLAND",
+                        "unid": "20261230_0000102",
+                    },
+                },
+            ]
+        }
+        events = preliminary_feed.parse_emsc_geojson(
+            payload, now_utc=now_utc, lookback_hours=2.0, node_baselines=baselines
+        )
+        self.assertEqual(len(events), 1)
+        ev = events[0]
+        self.assertEqual(ev["event_id"], "emsc-20261230_0000101")
+        self.assertEqual(ev["source"], "EMSC")
+        self.assertTrue(ev["is_preliminary"])
+        self.assertEqual(ev["timestamp_utc"], "2026-12-30T07:38:50")
+        self.assertEqual(ev["timestamp"], "2026-12-30 10:38:50")
+        self.assertEqual(ev["location"], "Pınarbaşı (Kayseri) civarı")
+        self.assertEqual(ev["mag_type"], "ML")
+
+    def test_merge_with_afad_events_deduplication(self) -> None:
+        afad_events = [
+            {
+                "event_id": "afad-van-1",
+                "source": "AFAD",
+                "latitude": 38.94,
+                "longitude": 43.71,
+                "magnitude": 2.2,
+                "depth": 7.0,
+                "location": "Muradiye (Van)",
+                "timestamp": "2026-12-30 10:20:00",
+                "timestamp_utc": "2026-12-30T07:20:00",
+            }
+        ]
+        prelim_events = [
+            {
+                "event_id": "koeri-20261230072015-38.92-43.70",
+                "source": "KOERI",
+                "latitude": 38.92,
+                "longitude": 43.70,
+                "magnitude": 2.3,
+                "depth": 8.0,
+                "location": "MURADIYE (VAN)",
+                "timestamp": "2026-12-30 10:20:15",
+                "timestamp_utc": "2026-12-30T07:20:15",
+                "is_preliminary": True,
+            },
+            {
+                "event_id": "koeri-20261230073846-38.71-36.38",
+                "source": "KOERI",
+                "latitude": 38.71,
+                "longitude": 36.38,
+                "magnitude": 3.5,
+                "depth": 5.0,
+                "location": "Pınarbaşı (Kayseri)",
+                "timestamp": "2026-12-30 10:38:46",
+                "timestamp_utc": "2026-12-30T07:38:46",
+                "is_preliminary": True,
+            },
+        ]
+        merged = preliminary_feed.merge_with_afad_events(afad_events, prelim_events)
+        ids = [ev["event_id"] for ev in merged]
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(ids[0], "koeri-20261230073846-38.71-36.38")
+        self.assertEqual(ids[1], "afad-van-1")
+        self.assertTrue(merged[0].get("is_preliminary"))
+        self.assertFalse(merged[1].get("is_preliminary", False))
+
+    def test_region_report_and_telegram_formatting_with_preliminary_event(self) -> None:
+        now_utc = datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None, microsecond=0)
+        now_tr = now_utc + timedelta(hours=3)
+        kayseri_baselines = {
+            "38.75,36.25": {
+                "lat": 38.75,
+                "lon": 36.25,
+                "mc": 1.5,
+                "b_baseline": 0.90,
+                "b_pos_baseline": 0.91,
+                "sigma_baseline": 0.05,
+                "sigma_natural": 0.10,
+                "n_long": 200,
+                "location_hint": "Pınarbaşı (Kayseri)",
+            }
+        }
+        prelim_ev = {
+            "event_id": "koeri-kayseri-prelim-1",
+            "source": "KOERI",
+            "latitude": 38.71,
+            "longitude": 36.38,
+            "magnitude": 3.5,
+            "mag_type": "ML",
+            "depth": 5.0,
+            "location": "Pınarbaşı (Kayseri)",
+            "timestamp": now_tr.strftime("%Y-%m-%d %H:%M:%S"),
+            "timestamp_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%S"),
+            "in_turkey_polygon": True,
+            "is_shallow": True,
+            "is_quarry_like": False,
+            "is_preliminary": True,
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "prelim_region.db")
+            catalog_db.init_db(db_path)
+
+            fake_client = MagicMock()
+            fake_interaction = MagicMock()
+            fake_interaction.output_text = (
+                "Özet: Rutin İzleme — Pınarbaşı (Kayseri) ön bildirimi izleniyor.\n\nDetay."
+            )
+            fake_client.interactions.create.return_value = fake_interaction
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "SISMIK_DB_PATH": db_path,
+                        "SISMIK_HARNESS_OFFLINE": "0",
+                        "GEMINI_API_KEY": "DUMMY_TEST_KEY_NOT_REAL",
+                        "GEMINI_MODEL": "gemini-4-hydrogen",
+                    },
+                ),
+                patch.dict(api.baseline_nodes_025, kayseri_baselines, clear=True),
+                patch.dict(api._ai_cache, {}, clear=True),
+                patch.object(api, "_get_genai_client", return_value=fake_client),
+                patch.object(api, "fetch_live_data", return_value=None),
+                patch.object(api, "get_preliminary_events", return_value=[prelim_ev]),
+            ):
+                rep = api.get_region_status_report("Kayseri", include_ai=False, sync_live=True)
+                self.assertTrue(rep["found"])
+                self.assertEqual(rep["recent_72h_count"], 1)
+                self.assertEqual(rep["preliminary_count"], 1)
+                self.assertEqual(rep["recent_earthquakes"][0]["event_id"], "koeri-kayseri-prelim-1")
+
+                msg_html = telegram_bot.format_region_status_message(
+                    rep["query_label"], rep, ai_commentary=None
+                )
+                self.assertIn("Ön Bildirim: KOERI", msg_html)
+                self.assertIn("AFAD bekleniyor", msg_html)
+
+                ai_ctx = api._format_recent_context_for_ai(rep["primary_node"])
+                self.assertIn("[ÖN BİLDİRİM: KOERI — AFAD bekleniyor]", ai_ctx)
+
+                yorum_res = asyncio.run(api._handle_telegram_command_async("/yorum Kayseri"))
+                self.assertIn("Ön Bildirim: KOERI", yorum_res["text"])
+                _, kwargs = fake_client.interactions.create.call_args
+                self.assertIn("Pınarbaşı (Kayseri)", kwargs["input"])
+                self.assertIn("[ÖN BİLDİRİM: KOERI — AFAD bekleniyor]", kwargs["input"])
+
+                son_res = asyncio.run(api._handle_telegram_command_async("/son Kayseri"))
+                self.assertIn("Ön Bildirim (KOERI)", son_res["text"])
+
+            with catalog_db.open_connection(db_path) as conn:
+                db_stats = catalog_db.get_db_stats(conn)
+                self.assertEqual(db_stats["total_events"], 0)
+
+    def test_sync_afad_live_clock_skew_buffer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "clock_buffer.db")
+            catalog_db.init_db(db_path)
+            captured: list[tuple[datetime, datetime]] = []
+
+            def fake_fetch(start_utc: datetime, end_utc: datetime, timeout: int = 25) -> list[dict]:
+                captured.append((start_utc, end_utc))
+                return []
+
+            with (
+                catalog_db.open_connection(db_path) as conn,
+                patch.object(catalog_db, "fetch_afad_events", side_effect=fake_fetch),
+            ):
+                before_utc = datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None)
+                catalog_db.sync_afad_live(conn, lookback_hours=72)
+                catalog_db.backfill_afad_recent(conn, days=10)
+
+            self.assertEqual(len(captured), 2)
+            for _, end_utc in captured:
+                lead_seconds = (end_utc - before_utc).total_seconds()
+                self.assertGreaterEqual(lead_seconds, 290.0)
+                self.assertLessEqual(lead_seconds, 320.0)
 
 
 if __name__ == "__main__":

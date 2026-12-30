@@ -528,16 +528,18 @@ def seed_from_afad_csv(
 
 def backfill_afad_recent(conn: sqlite3.Connection, days: int = 10) -> int:
     """Mevcut canlı AFAD apiv2 kayan havuzunu çekip SQLite'a upsert eder."""
-    end_utc = datetime.now(UTC_TZ).replace(tzinfo=None)
-    start_utc = end_utc - timedelta(days=max(days, 1))
+    now_utc = datetime.now(UTC_TZ).replace(tzinfo=None)
+    end_utc = now_utc + timedelta(minutes=5)
+    start_utc = now_utc - timedelta(days=max(days, 1))
     events = fetch_afad_events(start_utc, end_utc)
     return upsert_events(conn, events)
 
 
 def sync_afad_live(conn: sqlite3.Connection, lookback_hours: int = 72) -> int:
     """Son 72 saatlik AFAD verilerini çekip olay ID bazlı upsert eder (revizyonlar güncellenir)."""
-    end_utc = datetime.now(UTC_TZ).replace(tzinfo=None)
-    start_utc = end_utc - timedelta(hours=max(lookback_hours, 1))
+    now_utc = datetime.now(UTC_TZ).replace(tzinfo=None)
+    end_utc = now_utc + timedelta(minutes=5)
+    start_utc = now_utc - timedelta(hours=max(lookback_hours, 1))
     events = fetch_afad_events(start_utc, end_utc)
     return upsert_events(conn, events)
 

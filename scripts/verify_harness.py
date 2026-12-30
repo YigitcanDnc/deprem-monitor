@@ -29,6 +29,7 @@ PYTHON_FILES_TO_COMPILE = [
     "catalog_db.py",
     "historical_memory.py",
     "faz3_features.py",
+    "preliminary_feed.py",
     "seismic_engine.py",
     "telegram_bot.py",
     "baseline_builder.py",
@@ -50,6 +51,7 @@ ACTIVE_SDK_FILES = [
     "catalog_db.py",
     "historical_memory.py",
     "faz3_features.py",
+    "preliminary_feed.py",
     "seismic_engine.py",
     "telegram_bot.py",
 ]
@@ -60,6 +62,7 @@ SECRET_SCAN_FILES = [
     "catalog_db.py",
     "historical_memory.py",
     "faz3_features.py",
+    "preliminary_feed.py",
     "seismic_engine.py",
     "telegram_bot.py",
     "baseline_builder.py",
