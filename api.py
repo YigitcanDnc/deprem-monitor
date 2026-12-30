@@ -36,6 +36,7 @@ import uvicorn
 import autopsy_learning
 import catalog_db
 import historical_memory
+import preliminary_feed
 import seismic_engine
 import telegram_bot
 
@@ -199,6 +200,13 @@ _last_usgs_diag_monotonic: float = 0.0
 _last_adaptive_refresh_monotonic: float = 0.0
 ADAPTIVE_REFRESH_INTERVAL_SECONDS = 86400
 _catalog_version: int = 0
+_prelim_lock = threading.Lock()
+PRELIMINARY_CACHE_TTL_SECONDS = 25.0
+_prelim_cache: dict = {
+    "monotonic": 0.0,
+    "lookback_hours": 0.0,
+    "events": [],
+}
 _anomalies_cache: dict = {
     "version": -1,
     "monotonic": 0.0,
@@ -329,6 +337,7 @@ def _summarize_recent_events_window(
         for ev in matched_events
         if str(ev.get("timestamp_utc") or "") >= cutoff_24h_utc
     )
+    preliminary_count = sum(1 for ev in matched_events if ev.get("is_preliminary"))
     recent_max_mag_72h = round(
         max((float(ev.get("magnitude") or 0.0) for ev in matched_events), default=0.0),
         1,
@@ -338,6 +347,7 @@ def _summarize_recent_events_window(
         "recent_72h_count": recent_72h_count,
         "recent_24h_count": recent_24h_count,
         "recent_max_mag_72h": recent_max_mag_72h,
+        "preliminary_count": preliminary_count,
         "recent_earthquakes": recent_earthquakes,
     }
 
@@ -364,11 +374,17 @@ def _format_recent_context_for_ai(anom: dict) -> str:
         c24 = int(anom.get("recent_24h_count") or 0)
         mmax = float(anom.get("recent_max_mag_72h") or 0.0)
         if eqs:
-            items_str = "; ".join(
-                f"M{float(ev.get('magnitude') or 0.0):.1f} {ev.get('location', '-')} "
-                f"[{ev.get('timestamp', ev.get('timestamp_utc', '-'))}, {float(ev.get('depth') or 0.0):.1f} km]"
-                for ev in eqs
-            )
+            def _fmt_item(ev: dict) -> str:
+                base = (
+                    f"M{float(ev.get('magnitude') or 0.0):.1f} {ev.get('location', '-')} "
+                    f"[{ev.get('timestamp', ev.get('timestamp_utc', '-'))}, {float(ev.get('depth') or 0.0):.1f} km]"
+                )
+                if ev.get("is_preliminary"):
+                    src = str(ev.get("source") or "KOERI")
+                    base += f" [ÖN BİLDİRİM: {src} — AFAD bekleniyor]"
+                return base
+
+            items_str = "; ".join(_fmt_item(ev) for ev in eqs)
             parts.append(
                 f"Son 72 Saat Güncel AFAD Depremleri ({scope} — 72s: {c72} olay, 24s: {c24} olay, "
                 f"Max M{mmax:.1f}): {items_str}"
@@ -619,6 +635,31 @@ def fetch_live_data(force: bool = False) -> None:
             "last_error": " | ".join(errors) if errors else None,
             "last_fetch_at": last_update.isoformat(),
         }
+
+
+def get_preliminary_events(force: bool = False, lookback_hours: float = 2.0) -> list[dict]:
+    """KOERI/EMSC ön-bildirim olaylarını bellek-içi önbellekle okur (SQLite'a asla yazılmaz)."""
+    if os.getenv("SISMIK_HARNESS_OFFLINE") == "1" or os.getenv("PRELIMINARY_FEED_ENABLED", "1") == "0":
+        return []
+    ttl = 10.0 if force else PRELIMINARY_CACHE_TTL_SECONDS
+    fetch_hours = max(2.0, float(lookback_hours))
+    with _prelim_lock:
+        now_mono = time.monotonic()
+        cached_mono = float(_prelim_cache.get("monotonic") or 0.0)
+        cached_hours = float(_prelim_cache.get("lookback_hours") or 0.0)
+        if cached_mono > 0.0 and cached_hours >= lookback_hours and (now_mono - cached_mono) < ttl:
+            events = [dict(ev) for ev in (_prelim_cache.get("events") or [])]
+        else:
+            events = preliminary_feed.fetch_recent_preliminary_events(
+                lookback_hours=fetch_hours,
+                timeout=4.0,
+                node_baselines=baseline_nodes_025,
+            )
+            _prelim_cache["monotonic"] = time.monotonic()
+            _prelim_cache["lookback_hours"] = fetch_hours
+            _prelim_cache["events"] = [dict(ev) for ev in events]
+    cutoff_utc = (get_utc_naive_now() - timedelta(hours=max(float(lookback_hours), 0.0))).strftime("%Y-%m-%dT%H:%M:%S")
+    return [ev for ev in events if str(ev.get("timestamp_utc") or "") >= cutoff_utc]
 
 
 async def background_radar_scan() -> None:
@@ -1074,6 +1115,10 @@ def get_region_status_report(query: str, include_ai: bool = False, sync_live: bo
         )
         recent_72h_all = catalog_db.get_recent_earthquakes(conn, hours=72)
 
+    prelim_events = get_preliminary_events(force=sync_live, lookback_hours=2.0)
+    if prelim_events:
+        recent_72h_all = preliminary_feed.merge_with_afad_events(recent_72h_all, prelim_events)
+
     result = seismic_engine.evaluate_region_nodes(
         df,
         baseline_nodes_025,
@@ -1228,7 +1273,14 @@ async def _handle_telegram_command_async(text: str) -> dict:
             if os.getenv("SISMIK_HARNESS_OFFLINE") != "1":
                 fetch_live_data(force=True)
             with catalog_db.open_connection() as conn:
-                return catalog_db.get_recent_earthquakes(conn, hours=hours)
+                events = catalog_db.get_recent_earthquakes(conn, hours=hours)
+            prelim_events = get_preliminary_events(
+                force=True,
+                lookback_hours=min(2.0, float(hours)),
+            )
+            if prelim_events:
+                return preliminary_feed.merge_with_afad_events(events, prelim_events)
+            return events
 
         def _system_status_fn() -> dict:
             with catalog_db.open_connection() as conn:
