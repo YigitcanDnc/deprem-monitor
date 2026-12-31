@@ -26,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import api  # noqa: E402
+import artifact_validation  # noqa: E402
 import autopsy_learning  # noqa: E402
 import catalog_db  # noqa: E402
 import faz3_features  # noqa: E402
@@ -1932,6 +1933,205 @@ class TestAuditHardeningPhaseA(unittest.TestCase):
         self.assertNotIn("append:", svc_text)
         self.assertIn("StandardOutput=journal", svc_text)
         self.assertIn("--timeout-graceful-shutdown", svc_text)
+
+
+class TestAuditHardeningPhaseB(unittest.TestCase):
+    def test_genai_client_sets_http_timeout(self) -> None:
+        mock_client = MagicMock()
+        with (
+            patch.object(api, "_genai_client", None),
+            patch.object(api, "_genai_client_key", ""),
+            patch.object(api, "GEMINI_TIMEOUT_MS", 25000),
+            patch.object(api.genai, "Client", return_value=mock_client) as client_cls,
+        ):
+            res = api._get_genai_client("test-key-timeout")
+        self.assertIs(res, mock_client)
+        _, kwargs = client_cls.call_args
+        self.assertEqual(kwargs["http_options"].timeout, 25000)
+
+    def test_fetch_afad_events_split_is_bounded(self) -> None:
+        fake_resp = MagicMock()
+        fake_resp.raise_for_status.return_value = None
+        fake_resp.json.return_value = [
+            {"eventID": f"ev-{i}", "date": "2026-12-30T10:00:00", "latitude": 38.5, "longitude": 27.1, "magnitude": 2.0}
+            for i in range(1000)
+        ]
+        s_dt = datetime(2026, 12, 30, 0, 0, 0)
+        e_dt = datetime(2026, 12, 31, 0, 0, 0)
+        buf = io.StringIO()
+        with (
+            patch.object(catalog_db.requests, "get", return_value=fake_resp) as mock_get,
+            contextlib.redirect_stdout(buf),
+        ):
+            events = catalog_db.fetch_afad_events(s_dt, e_dt)
+        self.assertEqual(len(events), 1000)
+        self.assertLess(mock_get.call_count, 2**11)
+        self.assertGreater(mock_get.call_count, 1)
+        self.assertIn("AFAD havuz sınırı", buf.getvalue())
+
+    def test_fetch_live_data_gap_triggers_backfill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "phase_b_gap.db")
+            catalog_db.init_db(db_path)
+            five_days_ago = datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None) - timedelta(days=5)
+            with catalog_db.open_connection(db_path) as conn:
+                catalog_db.upsert_events(
+                    conn,
+                    [
+                        {
+                            "eventID": "old-1",
+                            "dt_utc": five_days_ago,
+                            "latitude": 38.5,
+                            "longitude": 27.1,
+                            "depth": 10.0,
+                            "magnitude": 2.5,
+                            "location": "Izmir",
+                        }
+                    ],
+                )
+            with (
+                patch.dict(os.environ, {"SISMIK_DB_PATH": db_path}),
+                patch.object(catalog_db, "backfill_afad_recent", return_value=0) as mock_backfill,
+                patch.object(catalog_db, "sync_afad_live", return_value=0) as mock_sync,
+                patch.object(api, "_fetch_usgs_diagnostic_count", return_value=0),
+            ):
+                api.fetch_live_data(force=True)
+            mock_backfill.assert_called_once()
+            mock_sync.assert_not_called()
+
+    def test_telegram_cost_cooldown_and_bot_state(self) -> None:
+        self.assertEqual(telegram_bot.classify_command_cost("/yorum Van"), "ai")
+        self.assertEqual(telegram_bot.classify_command_cost("/otopsi Van"), "ai")
+        self.assertEqual(telegram_bot.classify_command_cost("Van ai"), "ai")
+        self.assertEqual(telegram_bot.classify_command_cost("/son 5"), "live")
+        self.assertEqual(telegram_bot.classify_command_cost("/durum Van"), "live")
+        self.assertEqual(telegram_bot.classify_command_cost("Izmir"), "live")
+        self.assertEqual(telegram_bot.classify_command_cost("/ozet"), "light")
+        self.assertEqual(telegram_bot.classify_command_cost("/yardim"), "light")
+
+        cd = telegram_bot.CommandCooldown(ai_seconds=20, live_seconds=5)
+        self.assertEqual(cd.check("1", "ai", now=100.0), (True, 0))
+        ok, retry = cd.check("1", "ai", now=105.0)
+        self.assertFalse(ok)
+        self.assertEqual(retry, 15)
+        self.assertEqual(cd.check("1", "ai", now=120.0), (True, 0))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "phase_b_botstate.db")
+            catalog_db.init_db(db_path)
+            with catalog_db.open_connection(db_path) as conn:
+                self.assertIsNone(catalog_db.get_bot_state(conn, "telegram_update_offset"))
+                catalog_db.set_bot_state(conn, "telegram_update_offset", "42")
+                self.assertEqual(catalog_db.get_bot_state(conn, "telegram_update_offset"), "42")
+                catalog_db.record_alert_sent(conn, "38.50,27.25", "red", 60)
+                catalog_db.delete_alert_state(conn, "38.50,27.25")
+                self.assertEqual(catalog_db.load_alert_cooldowns(conn, 259200), {})
+
+    def test_telegram_html_fallback_and_truncation(self) -> None:
+        truncated = telegram_bot.prepare_telegram_text("x" * 5000)
+        self.assertLessEqual(len(truncated), 4000)
+        self.assertTrue(truncated.endswith("…"))
+
+        resp400 = MagicMock()
+        resp400.status_code = 400
+        resp400.raise_for_status.side_effect = requests.exceptions.HTTPError("400 bad html")
+        resp200 = MagicMock()
+        resp200.status_code = 200
+        resp200.raise_for_status.return_value = None
+
+        with patch.object(telegram_bot.requests, "post", side_effect=[resp400, resp200]) as mock_post:
+            ok = telegram_bot.send_telegram_message("tok", "123", "<b>Bozuk <etiket</b>")
+        self.assertTrue(ok)
+        self.assertEqual(mock_post.call_count, 2)
+        second_payload = mock_post.call_args_list[1].kwargs["data"]
+        self.assertNotIn("parse_mode", second_payload)
+
+    def test_frontend_has_fetch_json_helper(self) -> None:
+        html_text = (REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("async function fetchJson", html_text)
+        self.assertIn("resp.ok", html_text)
+
+    def test_artifact_validation_manifest_and_history(self) -> None:
+        raw = {
+            "ok_node": {
+                "lat": 38.5,
+                "lon": 27.25,
+                "mc": 1.4,
+                "b_baseline": 0.88,
+                "sigma_baseline": 0.05,
+                "sigma_natural": 0.11,
+                "n_long": 200,
+            },
+            "nan_node": {
+                "lat": 38.5,
+                "lon": 27.5,
+                "mc": 1.4,
+                "b_baseline": float("nan"),
+                "sigma_baseline": 0.05,
+                "sigma_natural": 0.11,
+                "n_long": 200,
+            },
+            "missing_key": {"lat": 38.5, "lon": 27.75},
+        }
+        valid, errs = artifact_validation.validate_node_baselines(raw)
+        self.assertIn("ok_node", valid)
+        self.assertNotIn("nan_node", valid)
+        self.assertNotIn("missing_key", valid)
+        self.assertEqual(len(errs), 2)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            crlf_path = Path(tmpdir) / "crlf.json"
+            lf_path = Path(tmpdir) / "lf.json"
+            crlf_path.write_bytes(b'{"a": 1}\r\n')
+            lf_path.write_bytes(b'{"a": 1}\n')
+            self.assertEqual(
+                artifact_validation.compute_sha256(str(crlf_path)),
+                artifact_validation.compute_sha256(str(lf_path)),
+            )
+
+            jpath = Path(tmpdir) / "baseline.json"
+            mpath = Path(tmpdir) / "baseline.manifest.json"
+            jpath.write_text('{"a": 1}', encoding="utf-8")
+            mpath.write_text(
+                json.dumps({"schema_version": 1, "sha256": "0" * 64}),
+                encoding="utf-8",
+            )
+            ok, reason = artifact_validation.verify_manifest(str(jpath), str(mpath))
+            self.assertFalse(ok)
+            self.assertIn("sha256 mismatch", reason)
+
+            prev_nodes = dict(api.baseline_nodes_025)
+            try:
+                api.load_baseline_memory(str(jpath), str(mpath))
+                self.assertEqual(api.baseline_status["manifest"], "mismatch")
+                self.assertEqual(api.baseline_nodes_025, prev_nodes)
+            finally:
+                api.baseline_nodes_025 = prev_nodes
+
+            db_path = str(Path(tmpdir) / "phase_b_hist.db")
+            catalog_db.init_db(db_path)
+            sample_w = [
+                {
+                    "signal_key": "local_b_drop",
+                    "label_tr": "Yerel b",
+                    "threshold_desc": "Z <= -1.5",
+                    "hit_count": 2,
+                    "total_mainshocks": 5,
+                    "hit_rate": 0.4,
+                    "bg_rate": 0.2,
+                    "lift": 2.0,
+                    "molchan_skill": 0.2,
+                    "learned_weight": 0.5,
+                    "updated_at_utc": "2026-12-31T10:00:00",
+                }
+            ]
+            with catalog_db.open_connection(db_path) as conn:
+                catalog_db.save_learned_signal_weights(conn, sample_w, run_id="run-1")
+                catalog_db.save_learned_signal_weights(conn, sample_w, run_id="run-2")
+                cnt = conn.execute(
+                    "SELECT COUNT(DISTINCT run_id) AS c FROM learned_signal_weights_history"
+                ).fetchone()["c"]
+            self.assertEqual(cnt, 2)
 
 
 if __name__ == "__main__":

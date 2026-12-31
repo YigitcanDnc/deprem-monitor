@@ -8,7 +8,9 @@ from datetime import datetime, timedelta, timezone
 import html
 import json
 import math
+import os
 import re
+import time
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlencode
 
@@ -1206,19 +1208,86 @@ def handle_telegram_command(
     return str(result.get("text") or "")
 
 
+def classify_command_cost(text: str) -> str:
+    """Classify Telegram command cost tier for per-chat cooldown: 'ai', 'live', or 'light'."""
+    raw = str(text or "").strip()
+    if not raw:
+        return "light"
+    parts = raw.split()
+    head = _strip_bot_mention(parts[0]) if parts[0].startswith("/") else ""
+    if head in ("/start", "/help", "/yardim", "/ozet", "/aktif", "/sistem", "/saglik", "/status", "/ogrenme", "/model", "/learning"):
+        return "light"
+    if head in ("/yorum", "/otopsi", "/rontgen"):
+        return "ai"
+    tail = parts[-1].lower() if parts else ""
+    if tail in ("ai", "gemini", "yorum") and len(parts) > 1:
+        return "ai"
+    if head in ("/son", "/sondepremler", "/depremler", "/enbuyuk", "/pik", "/buyuk", "/durum", "/bolge", "/risk"):
+        return "live"
+    if not parts[0].startswith("/"):
+        return "live"
+    return "light"
+
+
+class CommandCooldown:
+    """Per-(chat_id, cost_tier) monotonic cooldown limiter."""
+
+    def __init__(
+        self,
+        ai_seconds: float | None = None,
+        live_seconds: float | None = None,
+    ) -> None:
+        self.ai_seconds = (
+            float(ai_seconds)
+            if ai_seconds is not None
+            else float(os.getenv("TELEGRAM_AI_COOLDOWN_SECONDS", "20"))
+        )
+        self.live_seconds = (
+            float(live_seconds)
+            if live_seconds is not None
+            else float(os.getenv("TELEGRAM_LIVE_COOLDOWN_SECONDS", "5"))
+        )
+        self._last: dict[tuple[str, str], float] = {}
+
+    def check(self, chat_id: str | int, cost: str, now: float | None = None) -> tuple[bool, int]:
+        window = self.ai_seconds if cost == "ai" else (self.live_seconds if cost == "live" else 0.0)
+        if window <= 0.0:
+            return True, 0
+        ts = time.monotonic() if now is None else float(now)
+        key = (str(chat_id), str(cost))
+        prev = self._last.get(key)
+        if prev is not None:
+            elapsed = ts - prev
+            if elapsed < window:
+                return False, max(1, int(math.ceil(window - elapsed)))
+        if len(self._last) > 2000:
+            self._last.clear()
+        self._last[key] = ts
+        return True, 0
+
+
+def prepare_telegram_text(message: str, limit: int = 4000) -> str:
+    """Truncate outgoing Telegram message cleanly within safe character bounds."""
+    text = str(message or "")
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)] + "…"
+
+
 def send_telegram_message(
     token: str,
     chat_id: str | int,
     message: str,
     reply_markup: dict[str, Any] | None = None,
 ) -> bool:
-    """Send an HTML-formatted message (with optional inline keyboard) to a Telegram chat."""
+    """Send an HTML-formatted message (with plain-text fallback on 400) to a Telegram chat."""
     if not token or not str(chat_id).strip():
         return False
     url = f"https://api.telegram.org/bot{token}/sendMessage"
+    prepared = prepare_telegram_text(message, limit=4000)
     payload: dict[str, Any] = {
         "chat_id": str(chat_id),
-        "text": message,
+        "text": prepared,
         "parse_mode": "HTML",
         "disable_web_page_preview": "true",
     }
@@ -1226,6 +1295,18 @@ def send_telegram_message(
         payload["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
     try:
         resp = requests.post(url, data=payload, timeout=10)
+        if getattr(resp, "status_code", None) == 400:
+            plain_payload: dict[str, Any] = {
+                "chat_id": str(chat_id),
+                "text": prepare_telegram_text(
+                    html.unescape(re.sub(r"<[^>]+>", "", prepared)),
+                    limit=4000,
+                ),
+                "disable_web_page_preview": "true",
+            }
+            if reply_markup is not None:
+                plain_payload["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+            resp = requests.post(url, data=plain_payload, timeout=10)
         resp.raise_for_status()
         return True
     except Exception as e:
@@ -1253,6 +1334,8 @@ async def telegram_polling_loop(
     token: str,
     allowed_chat_ids: set[str],
     command_handler_async: Callable[[str], Awaitable[str | dict[str, Any]]],
+    load_offset_fn: Callable[[], int | None] | None = None,
+    save_offset_fn: Callable[[int], None] | None = None,
 ) -> None:
     """Long-polling loop reading authorized user commands and sending replies."""
     if not token:
@@ -1264,6 +1347,15 @@ async def telegram_polling_loop(
         "(/son, /enbuyuk, /durum, /yorum, /otopsi, /ogrenme, /ozet, /sistem, /yardim)."
     )
     offset: int | None = None
+    if load_offset_fn is not None:
+        try:
+            loaded = await asyncio.to_thread(load_offset_fn)
+            if loaded is not None:
+                offset = int(loaded)
+        except Exception as e:
+            print(f"Telegram offset okuma hatası ({type(e).__name__})")
+
+    cooldown = CommandCooldown()
 
     while True:
         try:
@@ -1271,6 +1363,11 @@ async def telegram_polling_loop(
             for upd in updates:
                 upd_id = int(upd.get("update_id", 0))
                 offset = upd_id + 1
+                if save_offset_fn is not None:
+                    try:
+                        await asyncio.to_thread(save_offset_fn, offset)
+                    except Exception as e:
+                        print(f"Telegram offset kaydetme hatası ({type(e).__name__})")
 
                 msg = upd.get("message") or {}
                 text = (msg.get("text") or "").strip()
@@ -1281,6 +1378,17 @@ async def telegram_polling_loop(
 
                 if not is_chat_authorized(chat_id, allowed_chat_ids):
                     print(f"Telegram yetkisiz sohbet yoksayıldı (chat_id={chat_id}).")
+                    continue
+
+                cost = classify_command_cost(text)
+                allowed, retry_after = cooldown.check(chat_id, cost)
+                if not allowed:
+                    await asyncio.to_thread(
+                        send_telegram_message,
+                        token,
+                        chat_id,
+                        f"⏳ Lütfen {retry_after} sn sonra tekrar deneyin.",
+                    )
                     continue
 
                 reply = await command_handler_async(text)
@@ -1294,6 +1402,14 @@ async def telegram_polling_loop(
                     await asyncio.to_thread(send_telegram_message, token, chat_id, reply_text, reply_markup)
         except asyncio.CancelledError:
             raise
+        except requests.HTTPError as e:
+            status_code = getattr(e.response, "status_code", None)
+            if status_code == 409:
+                print("Telegram getUpdates çakışması (409): başka bir oturum aktif olabilir.")
+                await asyncio.sleep(15)
+            else:
+                print(f"Telegram Polling Hatası ({type(e).__name__})")
+                await asyncio.sleep(5)
         except Exception as e:
             print(f"Telegram Polling Hatası ({type(e).__name__})")
             await asyncio.sleep(5)

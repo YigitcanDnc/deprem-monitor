@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import catalog_db  # noqa: E402
 import seismic_engine  # noqa: E402
+from scripts import write_baseline_manifest  # noqa: E402
 
 
 def main() -> None:
@@ -52,6 +53,7 @@ def main() -> None:
         json.dump(nodes, f, ensure_ascii=False, indent=2, sort_keys=True)
 
     if nodes:
+        write_baseline_manifest.write_manifest(args.out)
         mcs = [n["mc"] for n in nodes.values()]
         bs = [n["b_baseline"] for n in nodes.values()]
         nats = [n["sigma_natural"] for n in nodes.values()]

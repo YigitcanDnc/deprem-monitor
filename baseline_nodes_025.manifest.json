@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-31T12:16:23Z",
+  "artifact": "baseline_nodes_025.json",
+  "sha256": "2d896c4c122e89518c1c858aa0dcd70bd2a62460f6938880ea398c37787ef1f2",
+  "node_count": 920,
+  "params": {
+    "radius_km": 50.0,
+    "n_live": 60,
+    "max_window_days": 180,
+    "shrinkage_n0": 50
+  },
+  "git_commit": "4f79e64523fe78607d2bfec1635269fa7f18cb1d"
+}

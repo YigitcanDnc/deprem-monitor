@@ -206,6 +206,33 @@ def init_db(db_path: Optional[str] = None) -> str:
                     n_400d INTEGER NOT NULL,
                     updated_at_utc TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS bot_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS learned_signal_weights_history (
+                    run_id TEXT NOT NULL,
+                    signal_key TEXT NOT NULL,
+                    learned_weight REAL NOT NULL,
+                    lift REAL NOT NULL,
+                    hit_count INTEGER NOT NULL,
+                    total_mainshocks INTEGER NOT NULL,
+                    created_at_utc TEXT NOT NULL,
+                    PRIMARY KEY (run_id, signal_key)
+                );
+
+                CREATE TABLE IF NOT EXISTS adaptive_baselines_history (
+                    run_id TEXT NOT NULL,
+                    node_key TEXT NOT NULL,
+                    b_static REAL NOT NULL,
+                    b_adaptive REAL NOT NULL,
+                    n_400d INTEGER NOT NULL,
+                    created_at_utc TEXT NOT NULL,
+                    PRIMARY KEY (run_id, node_key)
+                );
                 """
             )
     return path
@@ -396,7 +423,7 @@ def fetch_afad_events(
     headers = {"User-Agent": "Mozilla/5.0"}
     by_id: dict[str, dict] = {}
 
-    def _fetch_span(s_dt: datetime, e_dt: datetime) -> None:
+    def _fetch_span(s_dt: datetime, e_dt: datetime, depth: int = 0) -> None:
         params = {
             "start": s_dt.strftime("%Y-%m-%d %H:%M:%S"),
             "end": e_dt.strftime("%Y-%m-%d %H:%M:%S"),
@@ -417,18 +444,23 @@ def fetch_afad_events(
             return
 
         span_hours = (e_dt - s_dt).total_seconds() / 3600.0
-        if len(payload) >= 950 and span_hours > 6.0:
-            mid = s_dt + (e_dt - s_dt) / 2
-            _fetch_span(s_dt, mid)
-            _fetch_span(mid, e_dt)
-            return
+        if len(payload) >= 950:
+            if span_hours > 0.5 and depth < 10:
+                mid = s_dt + (e_dt - s_dt) / 2
+                _fetch_span(s_dt, mid, depth + 1)
+                _fetch_span(mid, e_dt, depth + 1)
+                return
+            print(
+                f"AFAD havuz sınırı: {s_dt.strftime('%Y-%m-%d %H:%M:%S')} - "
+                f"{e_dt.strftime('%Y-%m-%d %H:%M:%S')} aralığında olası eksik olay (n={len(payload)})"
+            )
 
         for ev in payload:
             ev_id = str(ev.get("eventID") or ev.get("id") or "").strip()
             if ev_id:
                 by_id[ev_id] = ev
 
-    _fetch_span(start_utc, end_utc)
+    _fetch_span(start_utc, end_utc, 0)
     return list(by_id.values())
 
 
@@ -659,6 +691,32 @@ def record_alert_sent(
                 last_event_count = excluded.last_event_count;
             """,
             (grid_key, ts, alert_level, int(event_count)),
+        )
+
+
+def delete_alert_state(conn: sqlite3.Connection, grid_key: str) -> None:
+    """Gönderimi başarısız olan düğümün soğuma kaydını geri alır."""
+    with conn:
+        conn.execute("DELETE FROM alert_state WHERE grid_key = ?", (grid_key,))
+
+
+def get_bot_state(conn: sqlite3.Connection, key: str) -> Optional[str]:
+    row = conn.execute("SELECT value FROM bot_state WHERE key = ?", (str(key),)).fetchone()
+    return str(row["value"]) if row is not None else None
+
+
+def set_bot_state(conn: sqlite3.Connection, key: str, value: str) -> None:
+    ts = datetime.now(UTC_TZ).strftime("%Y-%m-%dT%H:%M:%S")
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO bot_state (key, value, updated_at_utc)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at_utc = excluded.updated_at_utc;
+            """,
+            (str(key), str(value), ts),
         )
 
 
@@ -965,11 +1023,18 @@ def get_event_autopsies(
     return [_row_to_autopsy_dict(r) for r in cur.fetchall()]
 
 
-def save_learned_signal_weights(conn: sqlite3.Connection, rows: list[dict]) -> None:
-    """Çevrimiçi öğrenilmiş sinyal ağırlıklarını learned_signal_weights tablosuna upsert eder."""
+def save_learned_signal_weights(
+    conn: sqlite3.Connection,
+    rows: list[dict],
+    *,
+    run_id: Optional[str] = None,
+) -> None:
+    """Çevrimiçi öğrenilmiş sinyal ağırlıklarını learned_signal_weights tablosuna upsert eder ve geçmişe yazar."""
     if not rows:
         return
-    now_str = datetime.now(UTC_TZ).strftime("%Y-%m-%dT%H:%M:%S")
+    now_dt = datetime.now(UTC_TZ)
+    now_str = now_dt.strftime("%Y-%m-%dT%H:%M:%S")
+    eff_run_id = run_id or now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     params = [
         (
             str(item["signal_key"]),
@@ -982,6 +1047,18 @@ def save_learned_signal_weights(conn: sqlite3.Connection, rows: list[dict]) -> N
             float(item.get("lift") or 1.0),
             float(item.get("molchan_skill") or 0.0),
             float(item.get("learned_weight") or 0.0),
+            str(item.get("updated_at_utc") or now_str),
+        )
+        for item in rows
+    ]
+    hist_params = [
+        (
+            eff_run_id,
+            str(item["signal_key"]),
+            float(item.get("learned_weight") or 0.0),
+            float(item.get("lift") or 1.0),
+            int(item.get("hit_count") or 0),
+            int(item.get("total_mainshocks") or 0),
             str(item.get("updated_at_utc") or now_str),
         )
         for item in rows
@@ -1006,6 +1083,23 @@ def save_learned_signal_weights(conn: sqlite3.Connection, rows: list[dict]) -> N
                 updated_at_utc = excluded.updated_at_utc;
             """,
             params,
+        )
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO learned_signal_weights_history (
+                run_id, signal_key, learned_weight, lift, hit_count, total_mainshocks, created_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?);
+            """,
+            hist_params,
+        )
+        conn.execute(
+            """
+            DELETE FROM learned_signal_weights_history
+            WHERE run_id NOT IN (
+                SELECT DISTINCT run_id FROM learned_signal_weights_history
+                ORDER BY run_id DESC LIMIT 30
+            );
+            """
         )
 
 
@@ -1037,11 +1131,18 @@ def get_learned_signal_weights(conn: sqlite3.Connection) -> list[dict]:
     ]
 
 
-def save_adaptive_baselines(conn: sqlite3.Connection, rows: list[dict]) -> None:
-    """Adaptif zemin b-değerlerini adaptive_baselines tablosuna upsert eder."""
+def save_adaptive_baselines(
+    conn: sqlite3.Connection,
+    rows: list[dict],
+    *,
+    run_id: Optional[str] = None,
+) -> None:
+    """Adaptif zemin b-değerlerini adaptive_baselines tablosuna upsert eder ve geçmişe yazar."""
     if not rows:
         return
-    now_str = datetime.now(UTC_TZ).strftime("%Y-%m-%dT%H:%M:%S")
+    now_dt = datetime.now(UTC_TZ)
+    now_str = now_dt.strftime("%Y-%m-%dT%H:%M:%S")
+    eff_run_id = run_id or now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     params = [
         (
             str(item["node_key"]),
@@ -1049,6 +1150,17 @@ def save_adaptive_baselines(conn: sqlite3.Connection, rows: list[dict]) -> None:
             float(item["b_rolling_400d"]),
             float(item["b_adaptive"]),
             float(item["mc_rolling"]) if item.get("mc_rolling") is not None else None,
+            int(item.get("n_400d") or 0),
+            str(item.get("updated_at_utc") or now_str),
+        )
+        for item in rows
+    ]
+    hist_params = [
+        (
+            eff_run_id,
+            str(item["node_key"]),
+            float(item["b_static"]),
+            float(item["b_adaptive"]),
             int(item.get("n_400d") or 0),
             str(item.get("updated_at_utc") or now_str),
         )
@@ -1069,6 +1181,23 @@ def save_adaptive_baselines(conn: sqlite3.Connection, rows: list[dict]) -> None:
                 updated_at_utc = excluded.updated_at_utc;
             """,
             params,
+        )
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO adaptive_baselines_history (
+                run_id, node_key, b_static, b_adaptive, n_400d, created_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?);
+            """,
+            hist_params,
+        )
+        conn.execute(
+            """
+            DELETE FROM adaptive_baselines_history
+            WHERE run_id NOT IN (
+                SELECT DISTINCT run_id FROM adaptive_baselines_history
+                ORDER BY run_id DESC LIMIT 30
+            );
+            """
         )
 
 
