@@ -1146,7 +1146,7 @@ def handle_telegram_command_rich(
         return {"text": msg_text, "reply_markup": reply_markup}
 
     force_ai = False
-    if head in ("/durum", "/bolge", "/risk", "/yorum"):
+    if head in ("/durum", "/bolge", "/yorum"):
         if head == "/yorum":
             force_ai = True
         query_tokens = parts[1:]
@@ -1222,7 +1222,7 @@ def classify_command_cost(text: str) -> str:
     tail = parts[-1].lower() if parts else ""
     if tail in ("ai", "gemini", "yorum") and len(parts) > 1:
         return "ai"
-    if head in ("/son", "/sondepremler", "/depremler", "/enbuyuk", "/pik", "/buyuk", "/durum", "/bolge", "/risk"):
+    if head in ("/son", "/sondepremler", "/depremler", "/enbuyuk", "/pik", "/buyuk", "/durum", "/bolge"):
         return "live"
     if not parts[0].startswith("/"):
         return "live"

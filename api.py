@@ -97,7 +97,13 @@ class _SlidingWindowRateLimiter:
                 for k in stale_keys:
                     del self._hits[k]
                 if len(self._hits) > 2000:
-                    self._hits.clear()
+                    evict_count = len(self._hits) - 1500
+                    oldest_keys = sorted(
+                        self._hits.items(),
+                        key=lambda kv: kv[1][-1] if kv[1] else 0.0,
+                    )[:evict_count]
+                    for k, _ in oldest_keys:
+                        del self._hits[k]
 
             timestamps = [ts for ts in self._hits.get(key, []) if ts > cutoff]
             if len(timestamps) >= limit:
@@ -142,6 +148,7 @@ def _sanitize_prompt_text(value: object, max_len: int = 120) -> str:
     if value is None:
         return ""
     cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value))
+    cleaned = cleaned.replace("<", "").replace(">", "")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned[:max_len]
 
@@ -975,7 +982,7 @@ async def add_security_headers(request: Request, call_next):
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             "img-src 'self' data: blob: https://maps.googleapis.com https://maps.gstatic.com https://*.googleapis.com https://*.gstatic.com; "
             "font-src 'self' https://fonts.gstatic.com; "
-            "connect-src 'self' https://maps.googleapis.com https://raw.githubusercontent.com; "
+            "connect-src 'self' https://maps.googleapis.com https://*.googleapis.com https://maps.gstatic.com https://raw.githubusercontent.com; "
             "frame-ancestors 'self'; "
             "base-uri 'self'; "
             "object-src 'none'"
@@ -987,11 +994,19 @@ if os.path.exists("frontend"):
     app.mount("/frontend", StaticFiles(directory="frontend"), name="frontend")
 
 
+_index_template_cache: dict[str, object] = {"mtime": -1.0, "content": ""}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def serve_index():
     try:
-        with open("frontend/index.html", "r", encoding="utf-8") as f:
-            html_content = f.read()
+        index_path = "frontend/index.html"
+        mtime = os.path.getmtime(index_path)
+        if _index_template_cache["mtime"] != mtime or not _index_template_cache["content"]:
+            with open(index_path, "r", encoding="utf-8") as f:
+                _index_template_cache["content"] = f.read()
+            _index_template_cache["mtime"] = mtime
+        html_content = str(_index_template_cache["content"])
         maps_key = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
         safe_maps_key = json.dumps(maps_key)[1:-1].replace("<", "\\u003c").replace(">", "\\u003e")
         return html_content.replace("{{GOOGLE_MAPS_API_KEY}}", safe_maps_key)

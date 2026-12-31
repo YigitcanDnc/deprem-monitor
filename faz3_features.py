@@ -130,6 +130,11 @@ def compute_lanl_window_features(
     }
 
 
+def compute_etas_bg_rate(n_events_mc: int, span_days: float, floor: float = 0.05) -> float:
+    """ETAS tetiklenme oranı normalizasyonu için tabanlı arka plan günlük olay hızı."""
+    return max(float(n_events_mc) / max(float(span_days), 1.0), float(floor))
+
+
 def compute_etas_triggering_intensity(
     raw_times_sec: np.ndarray,
     raw_mags: np.ndarray,
@@ -157,7 +162,7 @@ def compute_etas_triggering_intensity(
     t_start = float(t_eval_sec) - float(lookback_days) * SECONDS_PER_DAY
     w_times, w_mags = _slice_causal_window(t_arr, m_arr, t_start, float(t_eval_sec))
 
-    mask = w_mags >= float(mc) - 1e-9
+    mask = np.isfinite(w_mags) & np.isfinite(w_times) & (w_mags >= float(mc) - 1e-9)
     if not np.any(mask):
         return {"etas_lambda": 0.0, "etas_log_ratio": 0.0}
 

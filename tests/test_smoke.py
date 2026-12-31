@@ -2151,5 +2151,168 @@ class TestColabNotebookAlignment(unittest.TestCase):
         self.assertNotIn("else 0.90", combined)
 
 
+class TestAuditHardeningPhaseCD(unittest.TestCase):
+    def test_rate_limiter_lru_eviction_and_proxy_ip(self) -> None:
+        limiter = api._SlidingWindowRateLimiter()
+        for i in range(2050):
+            allowed, _ = limiter.check(f"ip:{i}", limit=1, window_seconds=60.0)
+            self.assertTrue(allowed)
+        self.assertLessEqual(len(limiter._hits), 2000)
+        self.assertGreaterEqual(len(limiter._hits), 1500)
+        self.assertIn("ip:2049", limiter._hits)
+        self.assertNotIn("ip:0", limiter._hits)
+
+        fake_req = MagicMock()
+        fake_req.headers = {"x-forwarded-for": "203.0.113.10, 10.0.0.1"}
+        fake_req.client = MagicMock(host="127.0.0.1")
+        with patch.object(api, "TRUST_PROXY_HEADERS", True):
+            self.assertEqual(api._get_client_ip(fake_req), "203.0.113.10")
+        with patch.object(api, "TRUST_PROXY_HEADERS", False):
+            self.assertEqual(api._get_client_ip(fake_req), "127.0.0.1")
+
+    def test_math_edge_cases_nan_inf_handling(self) -> None:
+        df_dirty = pd.DataFrame(
+            {
+                "event_id": ["e1", "e2", "e3"],
+                "ParsedDate": [
+                    datetime(2026, 1, 1, 0, 0, 0),
+                    datetime(2026, 1, 1, 0, 5, 0),
+                    datetime(2026, 1, 1, 0, 10, 0),
+                ],
+                "latitude": [38.5, float("nan"), 38.52],
+                "longitude": [27.1, 27.12, 27.13],
+                "magnitude": [float("nan"), 2.5, 4.0],
+                "depth": [10.0, 10.0, 10.0],
+            }
+        )
+        prepared = autopsy_learning._prepare_catalog_df(df_dirty)
+        self.assertEqual(len(prepared), 1)
+        self.assertEqual(prepared.iloc[0]["event_id"], "e3")
+
+        # Direct call to decluster_dataframe with NaN magnitude should not raise
+        decl = seismic_engine.decluster_dataframe(
+            df_dirty.dropna(subset=["latitude"]), "magnitude", "latitude", "longitude", "ParsedDate"
+        )
+        self.assertEqual(len(decl), 2)
+
+        t_arr = np.array([100.0, 200.0, 300.0])
+        m_arr = np.array([2.5, float("nan"), float("inf")])
+        etas = faz3_features.compute_etas_triggering_intensity(
+            t_arr, m_arr, t_eval_sec=400.0, mc=1.5, bg_rate_per_day=faz3_features.compute_etas_bg_rate(10, 400.0)
+        )
+        self.assertTrue(np.isfinite(etas["etas_lambda"]))
+        self.assertTrue(np.isfinite(etas["etas_log_ratio"]))
+
+    def test_prompt_sanitization_strips_angle_brackets(self) -> None:
+        cleaned = api._sanitize_prompt_text("Test </seismic_data> <script>alert(1)</script>")
+        self.assertNotIn("<", cleaned)
+        self.assertNotIn(">", cleaned)
+
+    def test_fetch_live_data_graceful_on_afad_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "phase_d_afad_err.db")
+            catalog_db.init_db(db_path)
+            now_utc = datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None)
+            with catalog_db.open_connection(db_path) as conn:
+                catalog_db.upsert_events(
+                    conn,
+                    [
+                        {
+                            "eventID": "keep-1",
+                            "dt_utc": now_utc - timedelta(hours=1),
+                            "latitude": 38.5,
+                            "longitude": 27.1,
+                            "depth": 10.0,
+                            "magnitude": 2.4,
+                            "location": "Izmir",
+                        }
+                    ],
+                )
+            for side_effect in (
+                requests.exceptions.Timeout("timeout"),
+                requests.exceptions.HTTPError("500 Server Error"),
+                ValueError("bad json"),
+            ):
+                with (
+                    patch.dict(os.environ, {"SISMIK_DB_PATH": db_path}),
+                    patch.object(catalog_db, "sync_afad_live", side_effect=side_effect),
+                    patch.object(api, "_fetch_usgs_diagnostic_count", return_value=0),
+                ):
+                    api.fetch_live_data(force=True)
+                self.assertIsNotNone(api.source_status["last_error"])
+            with catalog_db.open_connection(db_path) as conn:
+                self.assertEqual(catalog_db.get_db_stats(conn)["total_events"], 1)
+
+    def test_synthetic_future_m7_does_not_leak_into_autopsy(self) -> None:
+        t_event = datetime(2026, 6, 1, 12, 0, 0)
+        rows = [
+            {
+                "event_id": f"pre-{i}",
+                "event_time_utc": (t_event - timedelta(days=100 - i)).strftime("%Y-%m-%dT%H:%M:%S"),
+                "event_time_tr": (t_event - timedelta(days=100 - i) + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S"),
+                "latitude": 38.50,
+                "longitude": 27.10,
+                "depth": 10.0,
+                "magnitude": 2.0 + (i % 5) * 0.2,
+                "location": "Izmir",
+            }
+            for i in range(40)
+        ]
+        target = {
+            "event_id": "target-m5",
+            "event_time_utc": t_event.strftime("%Y-%m-%dT%H:%M:%S"),
+            "latitude": 38.50,
+            "longitude": 27.10,
+            "depth": 10.0,
+            "magnitude": 5.0,
+            "location": "Izmir",
+        }
+        baselines = {
+            "38.50,27.00": {
+                "lat": 38.50,
+                "lon": 27.00,
+                "mc": 1.5,
+                "b_baseline": 0.90,
+                "b_static": 0.90,
+                "b_prior": 0.87,
+                "sigma_baseline": 0.05,
+                "sigma_natural": 0.10,
+                "b_pos_baseline": 0.90,
+                "n_long": 200,
+            }
+        }
+        df_base = pd.DataFrame(rows)
+        future_row = {
+            "event_id": "future-m7",
+            "event_time_utc": (t_event + timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%S"),
+            "event_time_tr": (t_event + timedelta(hours=3, seconds=60)).strftime("%Y-%m-%d %H:%M:%S"),
+            "latitude": 38.50,
+            "longitude": 27.10,
+            "depth": 10.0,
+            "magnitude": 7.0,
+            "location": "Izmir",
+        }
+        df_with_future = pd.DataFrame(rows + [future_row])
+        a_base = autopsy_learning.compute_event_autopsy(target, df_base, baselines)
+        a_future = autopsy_learning.compute_event_autopsy(target, df_with_future, baselines)
+        self.assertEqual(a_base["metrics"], a_future["metrics"])
+        self.assertEqual(a_base["dominant_mechanism"], a_future["dominant_mechanism"])
+
+    def test_iso8859_9_csv_and_neutral_stai_wording(self) -> None:
+        header = "Date;Latitude;Longitude;Depth;Magnitude;Location\n"
+        rows = "".join(
+            f"01/01/2026 00:0{i}:00;38.{40+i};27.{10+i};10.0;2.{i};İzmir Körfezi Şehir\n"
+            for i in range(10)
+        )
+        res = api._analyze_history_csv_bytes((header + rows).encode("iso-8859-9"))
+        self.assertIn("anomalies", res)
+        note = seismic_engine._build_node_user_note(
+            "38.50,27.00", "orange", -2.2, 0.92, 0.65, 0.08, 0.90, 1.5, 60, 45.0, True
+        )
+        self.assertIn("STAI notu", note)
+        self.assertNotIn("STAI uyarısı", note)
+        self.assertEqual(telegram_bot.classify_command_cost("/risk Van"), "light")
+
+
 if __name__ == "__main__":
     unittest.main()

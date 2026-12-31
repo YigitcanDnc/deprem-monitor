@@ -39,6 +39,7 @@ def main() -> None:
               AND in_turkey_polygon = 1
               AND is_shallow = 1
               AND is_quarry_like = 0
+              -- Türkiye Mc eşiğinin (>=1.1) altındaki mikro-gürültüyü ön-eleme amaçlı sabit alt sınır
               AND magnitude >= 1.0
             ORDER BY event_time_utc ASC
             """,

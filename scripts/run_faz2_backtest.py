@@ -14,7 +14,7 @@ Sismik Radar - Faz 2 Nedensel (Strictly Causal) Pseudo-Prospektif Backtest & Mol
   - Z-skoru, Gamma p_drop ve birleşik (Z & p_drop) eşik taramaları
   - Naif boş model (son 30 günde M >= 4.0) ve Salt Aktivite boş modeli (N_live >= 100)
   - Rastgele %95 güven bandı, kesin binom p-değeri, Molchan AUC ve Area Skill Score (0.5 - AUC)
-  - 50 km pik tekilleştirme, kalıcılık filtresi (25 yeni olay / 48 saat) ve epizot dökümü
+  - 50 km pik tekilleştirme, kalıcılık filtresi (15 yeni olay / 48 saat) ve epizot dökümü
 """
 import argparse
 from datetime import timedelta
@@ -45,6 +45,7 @@ STEP_DAYS = 5
 BASELINE_REFRESH_DAYS = 60
 PERSISTENCE_MIN_NEW_EVENTS = 15
 PERSISTENCE_MIN_HOURS = 48.0
+ALERT_COOLDOWN_SECONDS = 259200  # 72 saat (api.py ile aynı)
 
 
 def load_filtered_catalog(db_path: str | None = None, since_utc: str = "2012-01-01T00:00:00") -> pd.DataFrame:
@@ -590,7 +591,7 @@ def main() -> None:
                         state["episode_emitted"] = True
                         state["confirmed_dt"] = t_eval
                     last12 = cooldown_12h_last.get(gk)
-                    if last12 is None or (t_eval - last12).total_seconds() > 43200:
+                    if last12 is None or (t_eval - last12).total_seconds() > ALERT_COOLDOWN_SECONDS:
                         persisted_dedup_alerts_total += 1
                         cooldown_12h_last[gk] = t_eval
                     last30 = cooldown_30d_last.get(gk)
@@ -609,7 +610,7 @@ def main() -> None:
 
     df_all = pd.DataFrame(rows)
     df_act = df_all[df_all["active_n100"]].copy().reset_index(drop=True)
-    print(f"4/5 Değerlendirme tamamlandı: Toplam düğüm-pencere={len(df_all):,}, Aktif (N_live>=100)={len(df_act):,}")
+    print(f"4/5 Değerlendirme tamamlandı: Toplam düğüm-pencere={len(df_all):,}, Aktif (N_live>={N_LIVE})={len(df_act):,}")
 
     # Bağımsız Olay Bazlı (Event-Level) Molchan için ön-hesaplama
     eligible_grid = np.zeros((len(nodes), len(eval_dates)), dtype=bool)
@@ -763,6 +764,7 @@ def main() -> None:
             "raw_orange_red_per_month": round(raw_prod_alerts_total / n_months, 2),
             "dedup50km_orange_red_per_month": round(dedup_prod_alerts_total / n_months, 2),
             "persisted_dedup_cd12h_per_month": round(persisted_dedup_alerts_total / n_months, 2),
+        "persisted_dedup_cd72h_per_month": round(persisted_dedup_alerts_total / n_months, 2),
             "persisted_dedup_cd30d_per_month": round(persisted_dedup_cd30_total / n_months, 2),
             "persisted_unique_episodes_per_month": round(persisted_episodes_total / n_months, 2),
             "persisted_unique_episodes_total": persisted_episodes_total,
@@ -958,7 +960,7 @@ def main() -> None:
         "# Faz 2 Nedensel Pseudo-Prospektif Backtest & Molchan Kalibrasyon Raporu (Uhrhammer 1986)",
         "",
         f"- **Tarih Aralığı:** `{results['meta']['start_date']}` → `{results['meta']['end_date']}` ({results['meta']['n_steps']} adım × {STEP_DAYS} gün = **{results['meta']['n_months']} ay**)",
-        f"- **Aday 0.25° Düğüm:** {results['meta']['total_turkey_nodes']} | **Toplam Düğüm-Pencere:** {results['meta']['all_windows']:,} | **Aktif (N_live=100):** {results['meta']['active_windows']:,}",
+        f"- **Aday 0.25° Düğüm:** {results['meta']['total_turkey_nodes']} | **Toplam Düğüm-Pencere:** {results['meta']['all_windows']:,} | **Aktif (N_live={N_LIVE}):** {results['meta']['active_windows']:,}",
         f"- **Gerçek Bağımsız Ana Şok Sayısı (Uhrhammer 1986 declustered):** `M >= 5.0`: **{distinct_total}** | `M >= 4.5`: **{len(target_events_45_df)}** (Tüm sığ `M >= 5.0`: {len(target_events_raw5_df)})",
         f"- **Hedef Olay Pencereleri (50 km, +30 gün):**",
         f"  - Tüm Türkiye `M >= 5.0` (declustered): **{results['meta']['targets']['all_turkey_m5_ms']}** | Aktif düğümler içinde: **{results['meta']['targets']['active_m5_ms']}**",
@@ -969,10 +971,10 @@ def main() -> None:
         "## 1. Molchan AUC & Alan Beceri Skoru (`0.5 - AUC`)",
         "| Model / Evren (`M >= 5.0` declustered) | Molchan AUC | Area Skill (`0.5 - AUC`) |",
         "|---|---:|---:|",
-        f"| Z-Skoru (Aktif Düğümler `N>=100`, Pencere Bazlı) | {auc_z_act:.4f} | {skill_area_z_act:+.4f} |",
+        f"| Z-Skoru (Aktif Düğümler `N>={N_LIVE}`, Pencere Bazlı) | {auc_z_act:.4f} | {skill_area_z_act:+.4f} |",
         f"| Z-Skoru (Tüm Türkiye Düğümleri, Pencere Bazlı) | {auc_z_all:.4f} | {skill_area_z_all:+.4f} |",
         f"| Z-Skoru (Olay Bazlı / Event-Level Silindir Birliği) | {auc_ev_z_un:.4f} | {skill_ev_z_un:+.4f} |",
-        f"| Gamma `p_drop` (Aktif Düğümler `N>=100`, Pencere Bazlı) | {auc_p_act:.4f} | {skill_area_p_act:+.4f} |",
+        f"| Gamma `p_drop` (Aktif Düğümler `N>={N_LIVE}`, Pencere Bazlı) | {auc_p_act:.4f} | {skill_area_p_act:+.4f} |",
         f"| Gamma `p_drop` (Tüm Türkiye Düğümleri, Pencere Bazlı) | {auc_p_all:.4f} | {skill_area_p_all:+.4f} |",
         f"| Gamma `p_drop` (Olay Bazlı / Event-Level Silindir Birliği) | {auc_ev_p_un:.4f} | {skill_ev_p_un:+.4f} |",
         "",
@@ -987,7 +989,7 @@ def main() -> None:
         )
     act_null = results["null_models"]["all_turkey"]["active_n100_hit_m5_ms"]
     md_lines.append(
-        f"| Tüm TR (Pencere) — Salt Aktivite `N_live>=100` | {act_null['tau']:.4f} | {act_null['nu']:.4f} | {act_null['hits']}/{act_null['n_targets']} | {act_null['skill']:+.4f} | {act_null['p_value']:.5f} | {act_null['alarms_per_month']:.2f} |"
+        f"| Tüm TR (Pencere) — Salt Aktivite `N_live>={N_LIVE}` | {act_null['tau']:.4f} | {act_null['nu']:.4f} | {act_null['hits']}/{act_null['n_targets']} | {act_null['skill']:+.4f} | {act_null['p_value']:.5f} | {act_null['alarms_per_month']:.2f} |"
     )
     ev_nm4 = results["event_level_null_models"]["naive_m4_raw"]
     ev_act = results["event_level_null_models"]["active_n100"]
@@ -995,7 +997,7 @@ def main() -> None:
         f"| Event-Level (Silindir Birliği) — Naif `M>=4.0` | {ev_nm4['tau_union']:.4f} | {ev_nm4['distinct_nu']:.4f} | {ev_nm4['distinct_hits']}/{ev_nm4['distinct_total']} | {ev_nm4['distinct_skill_union']:+.4f} | {ev_nm4['p_value_union']:.5f} | - |"
     )
     md_lines.append(
-        f"| Event-Level (Silindir Birliği) — Salt Aktivite `N>=100` | {ev_act['tau_union']:.4f} | {ev_act['distinct_nu']:.4f} | {ev_act['distinct_hits']}/{ev_act['distinct_total']} | {ev_act['distinct_skill_union']:+.4f} | {ev_act['p_value_union']:.5f} | - |"
+        f"| Event-Level (Silindir Birliği) — Salt Aktivite `N>={N_LIVE}` | {ev_act['tau_union']:.4f} | {ev_act['distinct_nu']:.4f} | {ev_act['distinct_hits']}/{ev_act['distinct_total']} | {ev_act['distinct_skill_union']:+.4f} | {ev_act['p_value_union']:.5f} | - |"
     )
 
     md_lines.extend([
@@ -1067,11 +1069,11 @@ def main() -> None:
         f"(Toplam **{ds['total_dedup_triggers']}** tetik → Bağımsız `M>=5.0` isabeti: **{ds['dedup_triggers_hitting_m5_ms']}** "
         f"[Kesinlik: **%{ds['precision_m5_ms']*100:.1f}**] | Tüm sığ `M>=5.0`: **{ds['dedup_triggers_hitting_m5_all']}** "
         f"[%{ds['precision_m5_all']*100:.1f}] | `M>=4.5`: **{ds['dedup_triggers_hitting_m45_ms']}** [%{ds['precision_m45_ms']*100:.1f}])",
-        f"- **Kalıcılık Onaylı + 12 saat Soğuma (Mevcut `api.py`):** {sim['persisted_dedup_cd12h_per_month']:.2f} / ay",
+        f"- **Kalıcılık Onaylı + 72 saat Soğuma (Mevcut `api.py`):** {sim['persisted_dedup_cd72h_per_month']:.2f} / ay",
         f"- **Kalıcılık Onaylı + 30 gün Soğuma:** {sim['persisted_dedup_cd30d_per_month']:.2f} / ay",
         f"- **Kalıcılık Onaylı Benzersiz Epizot:** {sim['persisted_unique_episodes_per_month']:.2f} / ay (Toplam **{sim['persisted_unique_episodes_total']}** epizot)",
         "",
-        "### Kalıcı Alarm Epizotları Listesi (50 km Tekilleştirilmiş + >=25 Yeni Olay / >=48 Saat Onaylı)",
+        f"### Kalıcı Alarm Epizotları Listesi (50 km Tekilleştirilmiş + >={PERSISTENCE_MIN_NEW_EVENTS} Yeni Olay / >={int(PERSISTENCE_MIN_HOURS)} Saat Onaylı)",
         "| # | Düğüm & Konum | İlk Tetik → Onay → Bitiş (Adım) | Seviye | Min Z / Max P | b-pos Oran / STAI | Sonraki 30g Bağımsız `M>=5.0` / `M>=4.5` (50 km) |",
         "|---:|---|---|---:|---|---|---|",
     ])

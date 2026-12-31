@@ -58,7 +58,7 @@ def decluster_dataframe(
     t_sec_arr = t_days_arr * 86400.0
 
     for i in range(n):
-        if not is_main[i]:
+        if not is_main[i] or not math.isfinite(mags[i]) or not math.isfinite(ts_sec[i]):
             continue
 
         t0 = ts_sec[i]
@@ -68,7 +68,11 @@ def decluster_dataframe(
             continue
 
         main_mag = mags[i]
-        cand_mask = is_main[j_start:j_end] & (mags[j_start:j_end] < main_mag)
+        cand_mask = (
+            is_main[j_start:j_end]
+            & np.isfinite(mags[j_start:j_end])
+            & (mags[j_start:j_end] < main_mag)
+        )
         if not np.any(cand_mask):
             continue
 
@@ -369,7 +373,7 @@ def _build_node_user_note(
     window_days_span: float,
     stai_suspect: bool,
 ) -> str:
-    stai_note = " [STAI uyarısı: b-positive düşüşü teyit etmiyor]" if stai_suspect else ""
+    stai_note = " [STAI notu: b-positive düşüşü teyit etmiyor]" if stai_suspect else ""
     if alert_level == "red":
         return (
             f"BELİRGİN b-DEĞERİ DÜŞÜŞÜ (İstatistiksel Gözlem — Düğüm: {node_key}): "

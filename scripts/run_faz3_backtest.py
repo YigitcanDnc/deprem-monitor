@@ -322,61 +322,34 @@ def main() -> int:
                     beta_thresh = 0.8 * b_baz * log10_e
                     p_drop = float(gammainc(n_v, beta_thresh * sum_exc))
 
-            if n_long == 0:
-                benioff_ratio = 0.0
-                sta_lta = 0.0
-                iet_cv = 1.0
-                quiescence = 1.0
-                q90_excess = 0.0
-            else:
-                t_short_start = t_eval_sec - 30.0 * SECONDS_PER_DAY
-                short_pos = int(np.searchsorted(t_mc, t_short_start, side="left"))
-                benioff_180 = float(np.sum(b_mc))
-                benioff_30 = float(np.sum(b_mc[short_pos:]))
-                rate_b_short = benioff_30 / 30.0
-                rate_b_long = benioff_180 / float(MAX_WINDOW_DAYS)
-                benioff_ratio = math.log1p(rate_b_short / rate_b_long) if rate_b_long > 0.0 else 0.0
-
-                n_short = n_long - short_pos
-                sta_lta = (n_short / 30.0) / max(n_long / float(MAX_WINDOW_DAYS), 1e-6)
-
-                if n_long >= 4:
-                    dts = np.diff(t_mc)
-                    mean_dt = float(np.mean(dts))
-                    iet_cv = float(np.std(dts) / mean_dt) if mean_dt > 0.0 else 1.0
-                else:
-                    dts = np.diff(t_mc) if n_long >= 2 else np.empty(0, dtype=np.float64)
-                    iet_cv = 1.0
-
-                if dts.size >= 1:
-                    dts_s = np.sort(dts)
-                    nd = int(dts_s.size)
-                    mid = (nd - 1) >> 1
-                    raw_med = float(dts_s[mid]) if (nd & 1) else 0.5 * float(dts_s[mid] + dts_s[mid + 1])
-                    med_dt = max(raw_med, 1.0)
-                    quiescence = min(20.0, max(0.0, t_eval_sec - float(t_mc[-1])) / med_dt)
-                else:
-                    quiescence = 1.0
-
-                m_s = np.sort(m_mc)
-                pos90 = 0.9 * (n_long - 1)
-                lo90 = int(pos90)
-                hi90 = min(lo90 + 1, n_long - 1)
-                q90_val = float(m_s[lo90] + (pos90 - lo90) * (m_s[hi90] - m_s[lo90]))
-                q90_excess = max(0.0, q90_val - mc_fixed)
+            lanl = faz3_features.compute_lanl_window_features(
+                ms_s[m_l:m_n],
+                win_mags,
+                t_eval_sec,
+                mc=mc_fixed,
+                short_days=30.0,
+                long_days=float(MAX_WINDOW_DAYS),
+                assume_sorted=True,
+            )
+            benioff_ratio = lanl["benioff_ratio_30_180"]
+            sta_lta = lanl["sta_lta_30_180"]
+            iet_cv = lanl["iet_cv"]
+            quiescence = lanl["iet_quiescence_ratio"]
+            q90_excess = lanl["mag_q90_excess"]
 
             if r_n > r_l:
-                rm_sl = rm[r_l:r_n]
-                rm_mask = rm_sl >= mc_fixed - 1e-9
-                if np.any(rm_mask):
-                    dt_days = np.maximum(0.0, (t_eval_sec - rs[r_l:r_n][rm_mask]) / SECONDS_PER_DAY)
-                    omori = np.power((dt_days + 0.05) / 0.05, -1.1)
-                    lam_trig = float(np.dot(raw_prod_base[r_l:r_n][rm_mask], omori)) * (10.0 ** (-0.8 * mc_fixed))
-                    bg_days = max(365.0, (t_eval_sec - first_ms_sec) / SECONDS_PER_DAY) if ms_s.size > 0 else 365.0
-                    bg_rate = float(meta["n_long"]) / bg_days
-                    etas_lr = math.log1p(lam_trig / max(bg_rate, 1e-4))
-                else:
-                    etas_lr = 0.0
+                bg_days = max(365.0, (t_eval_sec - first_ms_sec) / SECONDS_PER_DAY) if ms_s.size > 0 else 365.0
+                bg_rate = faz3_features.compute_etas_bg_rate(int(meta["n_long"]), bg_days)
+                etas = faz3_features.compute_etas_triggering_intensity(
+                    rs[r_l:r_n],
+                    rm[r_l:r_n],
+                    t_eval_sec,
+                    mc=mc_fixed,
+                    bg_rate_per_day=bg_rate,
+                    lookback_days=float(MAX_WINDOW_DAYS),
+                    assume_sorted=True,
+                )
+                etas_lr = etas["etas_log_ratio"]
             else:
                 etas_lr = 0.0
 

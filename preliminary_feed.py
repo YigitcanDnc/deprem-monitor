@@ -17,6 +17,7 @@ import requests
 
 import catalog_db
 
+# KOERI lst0.asp yalnızca HTTP sunar (salt gösterim amaçlıdır, SQLite'a yazılmaz ve regex/sınır kontrollüdür).
 KOERI_LST0_URL = "http://www.koeri.boun.edu.tr/scripts/lst0.asp"
 EMSC_FDSN_URL = "https://www.seismicportal.eu/fdsnws/event/1/query"
 

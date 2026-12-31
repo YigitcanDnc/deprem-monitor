@@ -198,8 +198,11 @@
         let anomalies = [];
         let currentActiveInfoWindow = null;
         let faultLinesTurkeyLoaded = false;
+        let faultLinesTurkeyLoading = false;
         let faultLinesGlobalLoaded = false;
+        let faultLinesGlobalLoading = false;
         let tectonicPlatesLoaded = false;
+        let tectonicPlatesLoading = false;
         let historicalMajorLoaded = false;
         let historicalMajorLoading = false;
         let historicalMajorMarkers = [];
@@ -210,6 +213,25 @@
         let recentFocusConfig = null;
         let recentBoundsFitted = false;
         window._aiClusterRegistry = window._aiClusterRegistry || {};
+
+        function clearRegistryPrefix(prefix) {
+            const reg = window._aiClusterRegistry;
+            if (!reg) return;
+            Object.keys(reg).forEach(k => {
+                if (k.startsWith(prefix)) delete reg[k];
+            });
+        }
+
+        function clearMapObjects(arr) {
+            if (!Array.isArray(arr)) return;
+            arr.forEach(obj => {
+                if (window.google && google.maps && google.maps.event) {
+                    google.maps.event.clearInstanceListeners(obj);
+                }
+                obj.setMap(null);
+            });
+            arr.length = 0;
+        }
 
         const MACRO_REGION_TOKENS = {
             'marmara': ['istanbul', 'kocaeli', 'sakarya', 'bursa', 'balikesir', 'canakkale', 'tekirdag', 'edirne', 'kirklareli', 'yalova', 'bilecik', 'marmara'],
@@ -734,8 +756,7 @@
 
         function showMarkers(filteredList) {
             if (heatmap) { heatmap.setMap(null); heatmap = null; }
-            markers.forEach(marker => marker.setMap(null));
-            markers = [];
+            clearMapObjects(markers);
             markerEntries = [];
 
             const filtered = Array.isArray(filteredList) ? filteredList : getFilteredEarthquakes();
@@ -896,8 +917,8 @@
         }
 
         function drawAnomalyZones() {
-            anomalyCircles.forEach(circle => circle.setMap(null));
-            anomalyCircles = [];
+            clearMapObjects(anomalyCircles);
+            clearRegistryPrefix('live_');
             if (!map || !anomalies || anomalies.length === 0) return;
 
             anomalies.forEach((anomaly, idx) => {
@@ -966,7 +987,8 @@
         }
 
         async function loadFaultLinesTurkey() {
-            if (faultLinesTurkeyLoaded) return;
+            if (faultLinesTurkeyLoaded || faultLinesTurkeyLoading) return;
+            faultLinesTurkeyLoading = true;
             const statusDiv = document.getElementById('labStatus');
             statusDiv.style.display = 'block';
             statusDiv.style.color = '#fbbf24';
@@ -1007,6 +1029,8 @@
                 console.error('Fay yükleme hatası:', error);
                 statusDiv.style.color = '#f87171';
                 statusDiv.textContent = 'Fay katmanı yüklenemedi.';
+            } finally {
+                faultLinesTurkeyLoading = false;
             }
         }
 
@@ -1022,7 +1046,8 @@
         }
 
         async function loadFaultLinesGlobal() {
-            if (faultLinesGlobalLoaded) return;
+            if (faultLinesGlobalLoaded || faultLinesGlobalLoading) return;
+            faultLinesGlobalLoading = true;
             try {
                 const data = await fetchGemFaultsGeoJson();
                 window.faultDataLayerGlobal = new google.maps.Data();
@@ -1032,6 +1057,8 @@
                 faultLinesGlobalLoaded = true;
             } catch (error) {
                 console.error('Global fay hatları yükleme hatası:', error);
+            } finally {
+                faultLinesGlobalLoading = false;
             }
         }
 
@@ -1047,7 +1074,8 @@
         }
 
         async function loadTectonicPlates() {
-            if (tectonicPlatesLoaded) return;
+            if (tectonicPlatesLoaded || tectonicPlatesLoading) return;
+            tectonicPlatesLoading = true;
             try {
                 const data = await fetchJson('https://raw.githubusercontent.com/fraxen/tectonicplates/master/GeoJSON/PB2002_boundaries.json');
                 window.tectonicPlatesLayer = new google.maps.Data();
@@ -1057,6 +1085,8 @@
                 tectonicPlatesLoaded = true;
             } catch (error) {
                 console.error('Tektonik plaka yükleme hatası:', error);
+            } finally {
+                tectonicPlatesLoading = false;
             }
         }
 
@@ -1225,8 +1255,14 @@
 
             const reader = new FileReader();
             reader.onload = function(e) {
-                const text = e.target.result;
-                const lines = text.split('\n');
+                const buf = e.target.result;
+                let text = '';
+                try {
+                    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+                } catch (_) {
+                    text = new TextDecoder('iso-8859-9').decode(buf);
+                }
+                const lines = text.split(/\r?\n/);
                 let parsedEarthquakes = [];
                 let dates = [];
                 let maxMagInCsv = 0;
@@ -1307,9 +1343,9 @@
                     statusDiv.textContent = 'Hata: ' + data.error;
                     return;
                 }
-                reader.readAsText(file);
-                anomalyCircles.forEach(circle => circle.setMap(null));
-                anomalyCircles = [];
+                reader.readAsArrayBuffer(file);
+                clearMapObjects(anomalyCircles);
+                clearRegistryPrefix('hist_');
 
                 (data.anomalies || []).forEach((anomaly, idx) => {
                     const center = { lat: Number(anomaly.latitude), lng: Number(anomaly.longitude) };

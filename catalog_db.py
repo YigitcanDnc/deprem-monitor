@@ -74,9 +74,8 @@ def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
         os.makedirs(parent, exist_ok=True)
     conn = sqlite3.connect(path, timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA temp_store=MEMORY;")
+    conn.execute("PRAGMA busy_timeout=30000;")
     return conn
 
 
@@ -92,6 +91,7 @@ def open_connection(db_path: Optional[str] = None) -> Iterator[sqlite3.Connectio
 def init_db(db_path: Optional[str] = None) -> str:
     path = get_db_path(db_path)
     with open_connection(path) as conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
         with conn:
             conn.executescript(
                 """
