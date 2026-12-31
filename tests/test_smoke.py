@@ -1887,5 +1887,52 @@ class TestPreliminaryFeed(unittest.TestCase):
                 self.assertLessEqual(lead_seconds, 320.0)
 
 
+class TestAuditHardeningPhaseA(unittest.TestCase):
+    def test_persist_alert_sent_helper_writes_temp_db(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "phase_a_alert.db")
+            catalog_db.init_db(db_path)
+            now_utc = datetime(2026, 12, 31, 12, 0, 0)
+            with patch.dict(os.environ, {"SISMIK_DB_PATH": db_path}):
+                api._persist_alert_sent("38.50,27.25", "red", 60, now_utc)
+                with catalog_db.open_connection(db_path) as conn:
+                    cooldowns = catalog_db.load_alert_cooldowns(conn, api.ALERT_COOLDOWN_SECONDS)
+            self.assertIn("38.50,27.25", cooldowns)
+
+    def test_read_endpoints_do_not_run_incremental_autopsy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "phase_a_read.db")
+            catalog_db.init_db(db_path)
+            api._rate_limiter.reset()
+            client = TestClient(api.app)
+            with (
+                patch.dict(os.environ, {"SISMIK_DB_PATH": db_path}),
+                patch.object(autopsy_learning, "run_incremental_autopsy_and_learning") as mock_inc,
+            ):
+                r_aut = client.get("/api/autopsies?limit=5")
+                r_lrn = client.get("/api/learning-status")
+            self.assertEqual(r_aut.status_code, 200)
+            self.assertEqual(r_lrn.status_code, 200)
+            mock_inc.assert_not_called()
+
+    def test_semicolon_csv_parsed_in_analyze_history(self) -> None:
+        header = "Date;Latitude;Longitude;Depth;Magnitude;Location\n"
+        rows = "".join(
+            f"01/01/2026 00:0{i}:00;38.{40+i};27.{10+i};10.0;2.{i};Izmir\n"
+            for i in range(10)
+        )
+        raw = bytearray((header + rows).encode("utf-8"))
+        res = api._analyze_history_csv_bytes(raw)
+        self.assertIsInstance(res, dict)
+        self.assertIn("anomalies", res)
+
+    def test_systemd_service_hardening(self) -> None:
+        svc_text = (REPO_ROOT / "deploy" / "sismik-radar.service").read_text(encoding="utf-8")
+        self.assertIn("MemoryMax=", svc_text)
+        self.assertNotIn("append:", svc_text)
+        self.assertIn("StandardOutput=journal", svc_text)
+        self.assertIn("--timeout-graceful-shutdown", svc_text)
+
+
 if __name__ == "__main__":
     unittest.main()

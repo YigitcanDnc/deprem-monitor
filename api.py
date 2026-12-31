@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import html
 from io import StringIO
 import asyncio
+import gc
 import json
 import os
 import re
@@ -72,7 +73,7 @@ AI_RATE_LIMIT_PER_MIN = int(os.getenv("AI_RATE_LIMIT_PER_MIN", "10"))
 CSV_RATE_LIMIT_PER_MIN = int(os.getenv("CSV_RATE_LIMIT_PER_MIN", "6"))
 REGION_RATE_LIMIT_PER_MIN = int(os.getenv("REGION_RATE_LIMIT_PER_MIN", "30"))
 _ai_concurrency_sem = asyncio.Semaphore(4)
-_csv_concurrency_sem = asyncio.Semaphore(2)
+_csv_concurrency_sem = asyncio.Semaphore(max(1, int(os.getenv("CSV_MAX_CONCURRENCY", "1"))))
 
 
 class _SlidingWindowRateLimiter:
@@ -296,6 +297,32 @@ def send_telegram_alert(message: str) -> bool:
     except Exception as e:
         print(f"Telegram Gönderim Hatası ({type(e).__name__})")
         return False
+
+
+def _persist_alert_sent(
+    grid_key: str,
+    alert_level: str,
+    event_count: int,
+    sent_at_utc: datetime,
+) -> None:
+    with catalog_db.open_connection() as conn:
+        catalog_db.record_alert_sent(
+            conn,
+            grid_key,
+            alert_level,
+            event_count,
+            sent_at_utc=sent_at_utc,
+        )
+
+
+def _persist_autopsy_notified(event_id: str, ai_text: str | None) -> None:
+    with catalog_db.open_connection() as conn:
+        catalog_db.update_autopsy_ai_and_notified(
+            conn,
+            event_id,
+            ai_text=ai_text,
+            telegram_notified=True,
+        )
 
 
 def _select_highlight_recent_events(events: list[dict], limit: int = 5) -> list[dict]:
@@ -714,14 +741,13 @@ async def background_radar_scan() -> None:
 
                         if await asyncio.to_thread(send_telegram_alert, msg):
                             alerted_grids[grid_key] = now_utc
-                            with catalog_db.open_connection() as conn:
-                                catalog_db.record_alert_sent(
-                                    conn,
-                                    grid_key,
-                                    anom["alert_level"],
-                                    anom["earthquake_count"],
-                                    sent_at_utc=now_utc,
-                                )
+                            await asyncio.to_thread(
+                                _persist_alert_sent,
+                                grid_key,
+                                anom["alert_level"],
+                                anom["earthquake_count"],
+                                now_utc,
+                            )
 
             if os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip():
                 sem = asyncio.Semaphore(4)
@@ -747,13 +773,7 @@ async def background_radar_scan() -> None:
                 autopsy_msg = telegram_bot.format_autopsy_message(ev, ai_commentary=ai_autopsy)
                 if await asyncio.to_thread(send_telegram_alert, autopsy_msg):
                     sent_autopsies += 1
-                    with catalog_db.open_connection() as conn:
-                        catalog_db.update_autopsy_ai_and_notified(
-                            conn,
-                            ev["event_id"],
-                            ai_text=ai_autopsy,
-                            telegram_notified=True,
-                        )
+                    await asyncio.to_thread(_persist_autopsy_notified, ev["event_id"], ai_autopsy)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -1196,7 +1216,7 @@ def _run_background_autopsy_cycle() -> dict:
             lookback_days=autopsy_learning.DEFAULT_AUTOPSY_LOOKBACK_DAYS,
             now_utc=get_utc_naive_now(),
         )
-        if (
+        if os.getenv("ADAPTIVE_REFRESH_ENABLED", "1") != "0" and (
             _last_adaptive_refresh_monotonic == 0.0
             or (now_mono - _last_adaptive_refresh_monotonic) >= ADAPTIVE_REFRESH_INTERVAL_SECONDS
         ):
@@ -1208,6 +1228,7 @@ def _run_background_autopsy_cycle() -> dict:
             _last_adaptive_refresh_monotonic = now_mono
             if adapt_res.get("updated_nodes", 0) > 0:
                 _catalog_version += 1
+    gc.collect()
     return res
 
 
@@ -1344,14 +1365,14 @@ def get_autopsies(
     q: str = Query("", max_length=100),
 ):
     _enforce_rate_limit(request, "autopsies", REGION_RATE_LIMIT_PER_MIN)
-    items = _get_autopsies_payload(q, limit=limit, min_mag=min_mag, run_incremental=True)
+    items = _get_autopsies_payload(q, limit=limit, min_mag=min_mag, run_incremental=False)
     return {"count": len(items), "min_mag": float(min_mag), "autopsies": items}
 
 
 @app.get("/api/learning-status")
 def get_learning_status(request: Request):
     _enforce_rate_limit(request, "learning_status", REGION_RATE_LIMIT_PER_MIN)
-    return _get_learning_status_payload(run_incremental=True)
+    return _get_learning_status_payload(run_incremental=False)
 
 
 @app.get("/api/region-status")
@@ -1396,13 +1417,16 @@ class _CSVLimitExceededError(ValueError):
     """CSV satır veya boyut limiti aşıldığında yükseltilir."""
 
 
-def _analyze_history_csv_bytes(contents: bytes) -> dict:
+def _analyze_history_csv_bytes(contents: bytes | bytearray) -> dict:
     try:
         text = contents.decode("utf-8")
     except UnicodeDecodeError:
         text = contents.decode("iso-8859-9", errors="replace")
 
-    df = pd.read_csv(StringIO(text), nrows=MAX_CSV_ROWS + 1)
+    first_line = text.splitlines()[0] if text else ""
+    sep = ";" if first_line.count(";") > first_line.count(",") else ","
+    df = pd.read_csv(StringIO(text), sep=sep, nrows=MAX_CSV_ROWS + 1)
+    del text
     if len(df) > MAX_CSV_ROWS:
         raise _CSVLimitExceededError(f"CSV satır sayısı sınırı aşıldı (maksimum {MAX_CSV_ROWS} satır).")
 
@@ -1424,10 +1448,11 @@ def _analyze_history_csv_bytes(contents: bytes) -> dict:
     df = df.dropna(subset=[lat_col, lon_col, mag_col, "ParsedDate"]).copy()
 
     poly_mask = [catalog_db.point_in_turkey_polygon(float(la), float(lo)) for la, lo in zip(df[lat_col], df[lon_col])]
-    df = df[poly_mask].copy()
+    df = df[poly_mask]
     if depth_col:
-        df[depth_col] = pd.to_numeric(df[depth_col], errors="coerce")
-        df = df[df[depth_col].fillna(0.0) <= catalog_db.MAX_SHALLOW_DEPTH_KM].copy()
+        depths = pd.to_numeric(df[depth_col], errors="coerce")
+        df = df[depths.fillna(0.0) <= catalog_db.MAX_SHALLOW_DEPTH_KM]
+    df = df.copy()
 
     df = decluster_dataframe(df, mag_col, lat_col, lon_col, "ParsedDate")
 
@@ -1545,7 +1570,7 @@ async def analyze_history(request: Request, file: UploadFile = File(...)):
                 )
 
         async with _csv_concurrency_sem:
-            return await asyncio.to_thread(_analyze_history_csv_bytes, bytes(buf))
+            return await asyncio.to_thread(_analyze_history_csv_bytes, buf)
     except HTTPException:
         raise
     except _CSVLimitExceededError as exc:

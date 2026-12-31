@@ -2,6 +2,8 @@
 Description=Sismik Radar API and Telegram Alert Daemon
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -9,14 +11,21 @@ User=yigitcan_dincoglu
 Group=yigitcan_dincoglu
 WorkingDirectory=/home/yigitcan_dincoglu/deprem-monitor
 EnvironmentFile=/home/yigitcan_dincoglu/deprem-monitor/.env
+Environment=PYTHONUNBUFFERED=1
 # Caddy veya Nginx reverse proxy kurulduğunda --host 127.0.0.1 olarak güncelleyin
-ExecStart=/home/yigitcan_dincoglu/deprem-monitor/venv/bin/uvicorn api:app --host 0.0.0.0 --port 8000
+ExecStart=/home/yigitcan_dincoglu/deprem-monitor/venv/bin/uvicorn api:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 20
 NoNewPrivileges=true
 PrivateTmp=true
+ProtectSystem=full
+MemoryHigh=650M
+MemoryMax=850M
+KillSignal=SIGTERM
+TimeoutStopSec=30
 Restart=always
 RestartSec=10
-StandardOutput=append:/home/yigitcan_dincoglu/deprem-monitor/sismik-radar.log
-StandardError=append:/home/yigitcan_dincoglu/deprem-monitor/sismik-radar.log
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sismik-radar
 
 [Install]
 WantedBy=multi-user.target
