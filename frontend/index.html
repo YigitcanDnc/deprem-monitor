@@ -198,8 +198,11 @@
         let anomalies = [];
         let currentActiveInfoWindow = null;
         let faultLinesTurkeyLoaded = false;
+        let faultLinesTurkeyLoading = false;
         let faultLinesGlobalLoaded = false;
+        let faultLinesGlobalLoading = false;
         let tectonicPlatesLoaded = false;
+        let tectonicPlatesLoading = false;
         let historicalMajorLoaded = false;
         let historicalMajorLoading = false;
         let historicalMajorMarkers = [];
@@ -210,6 +213,25 @@
         let recentFocusConfig = null;
         let recentBoundsFitted = false;
         window._aiClusterRegistry = window._aiClusterRegistry || {};
+
+        function clearRegistryPrefix(prefix) {
+            const reg = window._aiClusterRegistry;
+            if (!reg) return;
+            Object.keys(reg).forEach(k => {
+                if (k.startsWith(prefix)) delete reg[k];
+            });
+        }
+
+        function clearMapObjects(arr) {
+            if (!Array.isArray(arr)) return;
+            arr.forEach(obj => {
+                if (window.google && google.maps && google.maps.event) {
+                    google.maps.event.clearInstanceListeners(obj);
+                }
+                obj.setMap(null);
+            });
+            arr.length = 0;
+        }
 
         const MACRO_REGION_TOKENS = {
             'marmara': ['istanbul', 'kocaeli', 'sakarya', 'bursa', 'balikesir', 'canakkale', 'tekirdag', 'edirne', 'kirklareli', 'yalova', 'bilecik', 'marmara'],
@@ -492,21 +514,31 @@
             loadData();
         }
 
+        async function fetchJson(url, options) {
+            const resp = await fetch(url, options);
+            let data = null;
+            try {
+                data = await resp.json();
+            } catch (_) {
+                data = null;
+            }
+            if (!resp.ok) {
+                const msg = (data && (data.detail || data.error)) || ('HTTP ' + resp.status);
+                throw new Error(typeof msg === 'string' ? msg : 'HTTP ' + resp.status);
+            }
+            return data;
+        }
+
         async function loadData() {
             if (isHistoricalMode) return;
             try {
                 const hours = parseInt(document.getElementById('timeFilter').value, 10) || 48;
-                const [eqResp, anomResp, statsResp, healthResp] = await Promise.all([
-                    fetch(`/api/earthquakes?hours=${hours}`),
-                    fetch('/api/anomalies'),
-                    fetch('/api/stats'),
-                    fetch('/api/health').catch(() => null),
+                const [data, anomalyData, stats, health] = await Promise.all([
+                    fetchJson(`/api/earthquakes?hours=${hours}`),
+                    fetchJson('/api/anomalies'),
+                    fetchJson('/api/stats'),
+                    fetchJson('/api/health').catch(() => null),
                 ]);
-
-                const data = await eqResp.json();
-                const anomalyData = await anomResp.json();
-                const stats = await statsResp.json();
-                const health = healthResp && healthResp.ok ? await healthResp.json() : null;
 
                 allEarthquakes = Array.isArray(data.earthquakes) ? data.earthquakes : [];
                 anomalies = Array.isArray(anomalyData.anomalies) ? anomalyData.anomalies : [];
@@ -537,6 +569,12 @@
                 }
             } catch (error) {
                 console.error('Veri yükleme hatası:', error);
+                const statusDiv = document.getElementById('labStatus');
+                if (statusDiv) {
+                    statusDiv.style.display = 'block';
+                    statusDiv.style.color = '#f87171';
+                    statusDiv.textContent = 'Veri güncellenemedi: ' + (error.message || 'Bağlantı hatası');
+                }
             }
         }
 
@@ -718,8 +756,7 @@
 
         function showMarkers(filteredList) {
             if (heatmap) { heatmap.setMap(null); heatmap = null; }
-            markers.forEach(marker => marker.setMap(null));
-            markers = [];
+            clearMapObjects(markers);
             markerEntries = [];
 
             const filtered = Array.isArray(filteredList) ? filteredList : getFilteredEarthquakes();
@@ -880,8 +917,8 @@
         }
 
         function drawAnomalyZones() {
-            anomalyCircles.forEach(circle => circle.setMap(null));
-            anomalyCircles = [];
+            clearMapObjects(anomalyCircles);
+            clearRegistryPrefix('live_');
             if (!map || !anomalies || anomalies.length === 0) return;
 
             anomalies.forEach((anomaly, idx) => {
@@ -950,7 +987,8 @@
         }
 
         async function loadFaultLinesTurkey() {
-            if (faultLinesTurkeyLoaded) return;
+            if (faultLinesTurkeyLoaded || faultLinesTurkeyLoading) return;
+            faultLinesTurkeyLoading = true;
             const statusDiv = document.getElementById('labStatus');
             statusDiv.style.display = 'block';
             statusDiv.style.color = '#fbbf24';
@@ -991,6 +1029,8 @@
                 console.error('Fay yükleme hatası:', error);
                 statusDiv.style.color = '#f87171';
                 statusDiv.textContent = 'Fay katmanı yüklenemedi.';
+            } finally {
+                faultLinesTurkeyLoading = false;
             }
         }
 
@@ -1006,7 +1046,8 @@
         }
 
         async function loadFaultLinesGlobal() {
-            if (faultLinesGlobalLoaded) return;
+            if (faultLinesGlobalLoaded || faultLinesGlobalLoading) return;
+            faultLinesGlobalLoading = true;
             try {
                 const data = await fetchGemFaultsGeoJson();
                 window.faultDataLayerGlobal = new google.maps.Data();
@@ -1016,6 +1057,8 @@
                 faultLinesGlobalLoaded = true;
             } catch (error) {
                 console.error('Global fay hatları yükleme hatası:', error);
+            } finally {
+                faultLinesGlobalLoading = false;
             }
         }
 
@@ -1031,10 +1074,10 @@
         }
 
         async function loadTectonicPlates() {
-            if (tectonicPlatesLoaded) return;
+            if (tectonicPlatesLoaded || tectonicPlatesLoading) return;
+            tectonicPlatesLoading = true;
             try {
-                const response = await fetch('https://raw.githubusercontent.com/fraxen/tectonicplates/master/GeoJSON/PB2002_boundaries.json');
-                const data = await response.json();
+                const data = await fetchJson('https://raw.githubusercontent.com/fraxen/tectonicplates/master/GeoJSON/PB2002_boundaries.json');
                 window.tectonicPlatesLayer = new google.maps.Data();
                 window.tectonicPlatesLayer.addGeoJson(data);
                 window.tectonicPlatesLayer.setMap(map);
@@ -1042,6 +1085,8 @@
                 tectonicPlatesLoaded = true;
             } catch (error) {
                 console.error('Tektonik plaka yükleme hatası:', error);
+            } finally {
+                tectonicPlatesLoading = false;
             }
         }
 
@@ -1171,21 +1216,53 @@
         }
 
         async function analyzeHistoricalData(event) {
-            const file = event.target.files[0];
+            const fileInput = event.target;
+            const file = fileInput.files[0];
             if (!file) return;
 
             const statusDiv = document.getElementById('labStatus');
             const rangeBox = document.getElementById('csvDateRange');
+            const maxClientBytes = 5 * 1024 * 1024;
+            if (file.size > maxClientBytes) {
+                statusDiv.style.display = 'block';
+                statusDiv.style.color = '#ef4444';
+                statusDiv.textContent = 'Hata: CSV dosyası çok büyük (maksimum 5 MB).';
+                fileInput.value = '';
+                return;
+            }
 
             statusDiv.style.display = 'block';
             statusDiv.style.color = '#fbbf24';
             statusDiv.textContent = 'Laboratuvar çalışıyor...';
             rangeBox.style.display = 'none';
 
+            const prevHistoricalMode = isHistoricalMode;
+            const prevEarthquakes = allEarthquakes;
+            const prevStat1 = document.getElementById('stat1').textContent;
+            const prevStat2 = document.getElementById('stat2').textContent;
+            const prevStat4 = document.getElementById('stat4').textContent;
+            const prevFilterDisplay = document.getElementById('timeFilterGroup').style.display;
+            const revertPreview = () => {
+                isHistoricalMode = prevHistoricalMode;
+                allEarthquakes = prevEarthquakes;
+                document.getElementById('stat1').textContent = prevStat1;
+                document.getElementById('stat2').textContent = prevStat2;
+                document.getElementById('stat4').textContent = prevStat4;
+                document.getElementById('timeFilterGroup').style.display = prevFilterDisplay;
+                rangeBox.style.display = 'none';
+                filterEarthquakes();
+            };
+
             const reader = new FileReader();
             reader.onload = function(e) {
-                const text = e.target.result;
-                const lines = text.split('\n');
+                const buf = e.target.result;
+                let text = '';
+                try {
+                    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+                } catch (_) {
+                    text = new TextDecoder('iso-8859-9').decode(buf);
+                }
+                const lines = text.split(/\r?\n/);
                 let parsedEarthquakes = [];
                 let dates = [];
                 let maxMagInCsv = 0;
@@ -1255,20 +1332,20 @@
                     filterEarthquakes();
                 }
             };
-            reader.readAsText(file);
 
             const formData = new FormData();
             formData.append('file', file);
             try {
-                const response = await fetch('/api/analyze-history', { method: 'POST', body: formData });
-                const data = await response.json();
+                const data = await fetchJson('/api/analyze-history', { method: 'POST', body: formData });
                 if (data.error) {
+                    revertPreview();
                     statusDiv.style.color = '#ef4444';
                     statusDiv.textContent = 'Hata: ' + data.error;
                     return;
                 }
-                anomalyCircles.forEach(circle => circle.setMap(null));
-                anomalyCircles = [];
+                reader.readAsArrayBuffer(file);
+                clearMapObjects(anomalyCircles);
+                clearRegistryPrefix('hist_');
 
                 (data.anomalies || []).forEach((anomaly, idx) => {
                     const center = { lat: Number(anomaly.latitude), lng: Number(anomaly.longitude) };
@@ -1332,14 +1409,18 @@
                     anomalyCircles.push(circle);
                 });
 
-                document.getElementById('stat3').textContent = data.count;
-                showAnomalyAlert(data.count, data.anomalies || []);
+                const histCount = Number(data.count || 0);
+                document.getElementById('stat3').textContent = histCount;
+                showAnomalyAlert(histCount, data.anomalies || []);
                 statusDiv.style.color = '#10b981';
-                statusDiv.textContent = `Analiz tamamlandı! ${data.count} dönem kümesi haritalandı.`;
+                statusDiv.textContent = `Analiz tamamlandı! ${histCount} dönem kümesi haritalandı.`;
             } catch (err) {
                 console.error('Fetch error:', err);
+                revertPreview();
                 statusDiv.style.color = '#ef4444';
-                statusDiv.textContent = 'CSV analiz isteği başarısız oldu.';
+                statusDiv.textContent = 'Hata: ' + (err.message || 'CSV analiz isteği başarısız oldu.');
+            } finally {
+                fileInput.value = '';
             }
         }
 
@@ -1406,16 +1487,15 @@
             box.style.display = 'block';
             box.textContent = '⏳ Gemini yorumu hazırlanıyor...';
             try {
-                const resp = await fetch('/api/ai-interpret', {
+                const data = await fetchJson('/api/ai-interpret', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                const data = await resp.json();
                 renderAiCommentary(box, data.commentary);
                 ensureInfoWindowVisible(box);
             } catch (err) {
-                box.textContent = '⚠️ AI yorum servisine ulaşılamadı.';
+                box.textContent = '⚠️ ' + (err.message || 'AI yorum servisine ulaşılamadı.');
             }
         }
     </script>

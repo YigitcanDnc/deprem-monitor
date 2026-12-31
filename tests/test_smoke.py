@@ -26,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import api  # noqa: E402
+import artifact_validation  # noqa: E402
 import autopsy_learning  # noqa: E402
 import catalog_db  # noqa: E402
 import faz3_features  # noqa: E402
@@ -1885,6 +1886,432 @@ class TestPreliminaryFeed(unittest.TestCase):
                 lead_seconds = (end_utc - before_utc).total_seconds()
                 self.assertGreaterEqual(lead_seconds, 290.0)
                 self.assertLessEqual(lead_seconds, 320.0)
+
+
+class TestAuditHardeningPhaseA(unittest.TestCase):
+    def test_persist_alert_sent_helper_writes_temp_db(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "phase_a_alert.db")
+            catalog_db.init_db(db_path)
+            now_utc = datetime(2026, 12, 31, 12, 0, 0)
+            with patch.dict(os.environ, {"SISMIK_DB_PATH": db_path}):
+                api._persist_alert_sent("38.50,27.25", "red", 60, now_utc)
+                with catalog_db.open_connection(db_path) as conn:
+                    cooldowns = catalog_db.load_alert_cooldowns(conn, api.ALERT_COOLDOWN_SECONDS)
+            self.assertIn("38.50,27.25", cooldowns)
+
+    def test_read_endpoints_do_not_run_incremental_autopsy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "phase_a_read.db")
+            catalog_db.init_db(db_path)
+            api._rate_limiter.reset()
+            client = TestClient(api.app)
+            with (
+                patch.dict(os.environ, {"SISMIK_DB_PATH": db_path}),
+                patch.object(autopsy_learning, "run_incremental_autopsy_and_learning") as mock_inc,
+            ):
+                r_aut = client.get("/api/autopsies?limit=5")
+                r_lrn = client.get("/api/learning-status")
+            self.assertEqual(r_aut.status_code, 200)
+            self.assertEqual(r_lrn.status_code, 200)
+            mock_inc.assert_not_called()
+
+    def test_semicolon_csv_parsed_in_analyze_history(self) -> None:
+        header = "Date;Latitude;Longitude;Depth;Magnitude;Location\n"
+        rows = "".join(
+            f"01/01/2026 00:0{i}:00;38.{40+i};27.{10+i};10.0;2.{i};Izmir\n"
+            for i in range(10)
+        )
+        raw = bytearray((header + rows).encode("utf-8"))
+        res = api._analyze_history_csv_bytes(raw)
+        self.assertIsInstance(res, dict)
+        self.assertIn("anomalies", res)
+
+    def test_systemd_service_hardening(self) -> None:
+        svc_text = (REPO_ROOT / "deploy" / "sismik-radar.service").read_text(encoding="utf-8")
+        self.assertIn("MemoryMax=", svc_text)
+        self.assertNotIn("append:", svc_text)
+        self.assertIn("StandardOutput=journal", svc_text)
+        self.assertIn("--timeout-graceful-shutdown", svc_text)
+
+
+class TestAuditHardeningPhaseB(unittest.TestCase):
+    def test_genai_client_sets_http_timeout(self) -> None:
+        mock_client = MagicMock()
+        with (
+            patch.object(api, "_genai_client", None),
+            patch.object(api, "_genai_client_key", ""),
+            patch.object(api, "GEMINI_TIMEOUT_MS", 25000),
+            patch.object(api.genai, "Client", return_value=mock_client) as client_cls,
+        ):
+            res = api._get_genai_client("test-key-timeout")
+        self.assertIs(res, mock_client)
+        _, kwargs = client_cls.call_args
+        self.assertEqual(kwargs["http_options"].timeout, 25000)
+
+    def test_fetch_afad_events_split_is_bounded(self) -> None:
+        fake_resp = MagicMock()
+        fake_resp.raise_for_status.return_value = None
+        fake_resp.json.return_value = [
+            {"eventID": f"ev-{i}", "date": "2026-12-30T10:00:00", "latitude": 38.5, "longitude": 27.1, "magnitude": 2.0}
+            for i in range(1000)
+        ]
+        s_dt = datetime(2026, 12, 30, 0, 0, 0)
+        e_dt = datetime(2026, 12, 31, 0, 0, 0)
+        buf = io.StringIO()
+        with (
+            patch.object(catalog_db.requests, "get", return_value=fake_resp) as mock_get,
+            contextlib.redirect_stdout(buf),
+        ):
+            events = catalog_db.fetch_afad_events(s_dt, e_dt)
+        self.assertEqual(len(events), 1000)
+        self.assertLess(mock_get.call_count, 2**11)
+        self.assertGreater(mock_get.call_count, 1)
+        self.assertIn("AFAD havuz sınırı", buf.getvalue())
+
+    def test_fetch_live_data_gap_triggers_backfill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "phase_b_gap.db")
+            catalog_db.init_db(db_path)
+            five_days_ago = datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None) - timedelta(days=5)
+            with catalog_db.open_connection(db_path) as conn:
+                catalog_db.upsert_events(
+                    conn,
+                    [
+                        {
+                            "eventID": "old-1",
+                            "dt_utc": five_days_ago,
+                            "latitude": 38.5,
+                            "longitude": 27.1,
+                            "depth": 10.0,
+                            "magnitude": 2.5,
+                            "location": "Izmir",
+                        }
+                    ],
+                )
+            with (
+                patch.dict(os.environ, {"SISMIK_DB_PATH": db_path}),
+                patch.object(catalog_db, "backfill_afad_recent", return_value=0) as mock_backfill,
+                patch.object(catalog_db, "sync_afad_live", return_value=0) as mock_sync,
+                patch.object(api, "_fetch_usgs_diagnostic_count", return_value=0),
+            ):
+                api.fetch_live_data(force=True)
+            mock_backfill.assert_called_once()
+            mock_sync.assert_not_called()
+
+    def test_telegram_cost_cooldown_and_bot_state(self) -> None:
+        self.assertEqual(telegram_bot.classify_command_cost("/yorum Van"), "ai")
+        self.assertEqual(telegram_bot.classify_command_cost("/otopsi Van"), "ai")
+        self.assertEqual(telegram_bot.classify_command_cost("Van ai"), "ai")
+        self.assertEqual(telegram_bot.classify_command_cost("/son 5"), "live")
+        self.assertEqual(telegram_bot.classify_command_cost("/durum Van"), "live")
+        self.assertEqual(telegram_bot.classify_command_cost("Izmir"), "live")
+        self.assertEqual(telegram_bot.classify_command_cost("/ozet"), "light")
+        self.assertEqual(telegram_bot.classify_command_cost("/yardim"), "light")
+
+        cd = telegram_bot.CommandCooldown(ai_seconds=20, live_seconds=5)
+        self.assertEqual(cd.check("1", "ai", now=100.0), (True, 0))
+        ok, retry = cd.check("1", "ai", now=105.0)
+        self.assertFalse(ok)
+        self.assertEqual(retry, 15)
+        self.assertEqual(cd.check("1", "ai", now=120.0), (True, 0))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "phase_b_botstate.db")
+            catalog_db.init_db(db_path)
+            with catalog_db.open_connection(db_path) as conn:
+                self.assertIsNone(catalog_db.get_bot_state(conn, "telegram_update_offset"))
+                catalog_db.set_bot_state(conn, "telegram_update_offset", "42")
+                self.assertEqual(catalog_db.get_bot_state(conn, "telegram_update_offset"), "42")
+                catalog_db.record_alert_sent(conn, "38.50,27.25", "red", 60)
+                catalog_db.delete_alert_state(conn, "38.50,27.25")
+                self.assertEqual(catalog_db.load_alert_cooldowns(conn, 259200), {})
+
+    def test_telegram_html_fallback_and_truncation(self) -> None:
+        truncated = telegram_bot.prepare_telegram_text("x" * 5000)
+        self.assertLessEqual(len(truncated), 4000)
+        self.assertTrue(truncated.endswith("…"))
+
+        resp400 = MagicMock()
+        resp400.status_code = 400
+        resp400.raise_for_status.side_effect = requests.exceptions.HTTPError("400 bad html")
+        resp200 = MagicMock()
+        resp200.status_code = 200
+        resp200.raise_for_status.return_value = None
+
+        with patch.object(telegram_bot.requests, "post", side_effect=[resp400, resp200]) as mock_post:
+            ok = telegram_bot.send_telegram_message("tok", "123", "<b>Bozuk <etiket</b>")
+        self.assertTrue(ok)
+        self.assertEqual(mock_post.call_count, 2)
+        second_payload = mock_post.call_args_list[1].kwargs["data"]
+        self.assertNotIn("parse_mode", second_payload)
+
+    def test_frontend_has_fetch_json_helper(self) -> None:
+        html_text = (REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("async function fetchJson", html_text)
+        self.assertIn("resp.ok", html_text)
+
+    def test_artifact_validation_manifest_and_history(self) -> None:
+        raw = {
+            "ok_node": {
+                "lat": 38.5,
+                "lon": 27.25,
+                "mc": 1.4,
+                "b_baseline": 0.88,
+                "sigma_baseline": 0.05,
+                "sigma_natural": 0.11,
+                "n_long": 200,
+            },
+            "nan_node": {
+                "lat": 38.5,
+                "lon": 27.5,
+                "mc": 1.4,
+                "b_baseline": float("nan"),
+                "sigma_baseline": 0.05,
+                "sigma_natural": 0.11,
+                "n_long": 200,
+            },
+            "missing_key": {"lat": 38.5, "lon": 27.75},
+        }
+        valid, errs = artifact_validation.validate_node_baselines(raw)
+        self.assertIn("ok_node", valid)
+        self.assertNotIn("nan_node", valid)
+        self.assertNotIn("missing_key", valid)
+        self.assertEqual(len(errs), 2)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            crlf_path = Path(tmpdir) / "crlf.json"
+            lf_path = Path(tmpdir) / "lf.json"
+            crlf_path.write_bytes(b'{"a": 1}\r\n')
+            lf_path.write_bytes(b'{"a": 1}\n')
+            self.assertEqual(
+                artifact_validation.compute_sha256(str(crlf_path)),
+                artifact_validation.compute_sha256(str(lf_path)),
+            )
+
+            jpath = Path(tmpdir) / "baseline.json"
+            mpath = Path(tmpdir) / "baseline.manifest.json"
+            jpath.write_text('{"a": 1}', encoding="utf-8")
+            mpath.write_text(
+                json.dumps({"schema_version": 1, "sha256": "0" * 64}),
+                encoding="utf-8",
+            )
+            ok, reason = artifact_validation.verify_manifest(str(jpath), str(mpath))
+            self.assertFalse(ok)
+            self.assertIn("sha256 mismatch", reason)
+
+            prev_nodes = dict(api.baseline_nodes_025)
+            try:
+                api.load_baseline_memory(str(jpath), str(mpath))
+                self.assertEqual(api.baseline_status["manifest"], "mismatch")
+                self.assertEqual(api.baseline_nodes_025, prev_nodes)
+            finally:
+                api.baseline_nodes_025 = prev_nodes
+
+            db_path = str(Path(tmpdir) / "phase_b_hist.db")
+            catalog_db.init_db(db_path)
+            sample_w = [
+                {
+                    "signal_key": "local_b_drop",
+                    "label_tr": "Yerel b",
+                    "threshold_desc": "Z <= -1.5",
+                    "hit_count": 2,
+                    "total_mainshocks": 5,
+                    "hit_rate": 0.4,
+                    "bg_rate": 0.2,
+                    "lift": 2.0,
+                    "molchan_skill": 0.2,
+                    "learned_weight": 0.5,
+                    "updated_at_utc": "2026-12-31T10:00:00",
+                }
+            ]
+            with catalog_db.open_connection(db_path) as conn:
+                catalog_db.save_learned_signal_weights(conn, sample_w, run_id="run-1")
+                catalog_db.save_learned_signal_weights(conn, sample_w, run_id="run-2")
+                cnt = conn.execute(
+                    "SELECT COUNT(DISTINCT run_id) AS c FROM learned_signal_weights_history"
+                ).fetchone()["c"]
+            self.assertEqual(cnt, 2)
+
+
+class TestColabNotebookAlignment(unittest.TestCase):
+    def test_colab_notebook_imports_live_modules_and_compiles(self) -> None:
+        nb_path = REPO_ROOT / "colab" / "Sismik_Radar_Colab_Lab.ipynb"
+        nb = json.loads(nb_path.read_text(encoding="utf-8"))
+        self.assertEqual(nb.get("nbformat"), 4)
+        code_sources: list[str] = []
+        for idx, cell in enumerate(nb.get("cells") or []):
+            if cell.get("cell_type") == "code":
+                src = "".join(cell.get("source") or [])
+                compile(src, f"colab_cell_{idx}.py", "exec")
+                code_sources.append(src)
+        combined = "\n".join(code_sources)
+        self.assertIn("import seismic_engine", combined)
+        self.assertIn("import catalog_db", combined)
+        self.assertNotIn("else 0.90", combined)
+
+
+class TestAuditHardeningPhaseCD(unittest.TestCase):
+    def test_rate_limiter_lru_eviction_and_proxy_ip(self) -> None:
+        limiter = api._SlidingWindowRateLimiter()
+        for i in range(2050):
+            allowed, _ = limiter.check(f"ip:{i}", limit=1, window_seconds=60.0)
+            self.assertTrue(allowed)
+        self.assertLessEqual(len(limiter._hits), 2000)
+        self.assertGreaterEqual(len(limiter._hits), 1500)
+        self.assertIn("ip:2049", limiter._hits)
+        self.assertNotIn("ip:0", limiter._hits)
+
+        fake_req = MagicMock()
+        fake_req.headers = {"x-forwarded-for": "203.0.113.10, 10.0.0.1"}
+        fake_req.client = MagicMock(host="127.0.0.1")
+        with patch.object(api, "TRUST_PROXY_HEADERS", True):
+            self.assertEqual(api._get_client_ip(fake_req), "203.0.113.10")
+        with patch.object(api, "TRUST_PROXY_HEADERS", False):
+            self.assertEqual(api._get_client_ip(fake_req), "127.0.0.1")
+
+    def test_math_edge_cases_nan_inf_handling(self) -> None:
+        df_dirty = pd.DataFrame(
+            {
+                "event_id": ["e1", "e2", "e3"],
+                "ParsedDate": [
+                    datetime(2026, 1, 1, 0, 0, 0),
+                    datetime(2026, 1, 1, 0, 5, 0),
+                    datetime(2026, 1, 1, 0, 10, 0),
+                ],
+                "latitude": [38.5, float("nan"), 38.52],
+                "longitude": [27.1, 27.12, 27.13],
+                "magnitude": [float("nan"), 2.5, 4.0],
+                "depth": [10.0, 10.0, 10.0],
+            }
+        )
+        prepared = autopsy_learning._prepare_catalog_df(df_dirty)
+        self.assertEqual(len(prepared), 1)
+        self.assertEqual(prepared.iloc[0]["event_id"], "e3")
+
+        # Direct call to decluster_dataframe with NaN magnitude should not raise
+        decl = seismic_engine.decluster_dataframe(
+            df_dirty.dropna(subset=["latitude"]), "magnitude", "latitude", "longitude", "ParsedDate"
+        )
+        self.assertEqual(len(decl), 2)
+
+        t_arr = np.array([100.0, 200.0, 300.0])
+        m_arr = np.array([2.5, float("nan"), float("inf")])
+        etas = faz3_features.compute_etas_triggering_intensity(
+            t_arr, m_arr, t_eval_sec=400.0, mc=1.5, bg_rate_per_day=faz3_features.compute_etas_bg_rate(10, 400.0)
+        )
+        self.assertTrue(np.isfinite(etas["etas_lambda"]))
+        self.assertTrue(np.isfinite(etas["etas_log_ratio"]))
+
+    def test_prompt_sanitization_strips_angle_brackets(self) -> None:
+        cleaned = api._sanitize_prompt_text("Test </seismic_data> <script>alert(1)</script>")
+        self.assertNotIn("<", cleaned)
+        self.assertNotIn(">", cleaned)
+
+    def test_fetch_live_data_graceful_on_afad_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "phase_d_afad_err.db")
+            catalog_db.init_db(db_path)
+            now_utc = datetime.now(catalog_db.UTC_TZ).replace(tzinfo=None)
+            with catalog_db.open_connection(db_path) as conn:
+                catalog_db.upsert_events(
+                    conn,
+                    [
+                        {
+                            "eventID": "keep-1",
+                            "dt_utc": now_utc - timedelta(hours=1),
+                            "latitude": 38.5,
+                            "longitude": 27.1,
+                            "depth": 10.0,
+                            "magnitude": 2.4,
+                            "location": "Izmir",
+                        }
+                    ],
+                )
+            for side_effect in (
+                requests.exceptions.Timeout("timeout"),
+                requests.exceptions.HTTPError("500 Server Error"),
+                ValueError("bad json"),
+            ):
+                with (
+                    patch.dict(os.environ, {"SISMIK_DB_PATH": db_path}),
+                    patch.object(catalog_db, "sync_afad_live", side_effect=side_effect),
+                    patch.object(api, "_fetch_usgs_diagnostic_count", return_value=0),
+                ):
+                    api.fetch_live_data(force=True)
+                self.assertIsNotNone(api.source_status["last_error"])
+            with catalog_db.open_connection(db_path) as conn:
+                self.assertEqual(catalog_db.get_db_stats(conn)["total_events"], 1)
+
+    def test_synthetic_future_m7_does_not_leak_into_autopsy(self) -> None:
+        t_event = datetime(2026, 6, 1, 12, 0, 0)
+        rows = [
+            {
+                "event_id": f"pre-{i}",
+                "event_time_utc": (t_event - timedelta(days=100 - i)).strftime("%Y-%m-%dT%H:%M:%S"),
+                "event_time_tr": (t_event - timedelta(days=100 - i) + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S"),
+                "latitude": 38.50,
+                "longitude": 27.10,
+                "depth": 10.0,
+                "magnitude": 2.0 + (i % 5) * 0.2,
+                "location": "Izmir",
+            }
+            for i in range(40)
+        ]
+        target = {
+            "event_id": "target-m5",
+            "event_time_utc": t_event.strftime("%Y-%m-%dT%H:%M:%S"),
+            "latitude": 38.50,
+            "longitude": 27.10,
+            "depth": 10.0,
+            "magnitude": 5.0,
+            "location": "Izmir",
+        }
+        baselines = {
+            "38.50,27.00": {
+                "lat": 38.50,
+                "lon": 27.00,
+                "mc": 1.5,
+                "b_baseline": 0.90,
+                "b_static": 0.90,
+                "b_prior": 0.87,
+                "sigma_baseline": 0.05,
+                "sigma_natural": 0.10,
+                "b_pos_baseline": 0.90,
+                "n_long": 200,
+            }
+        }
+        df_base = pd.DataFrame(rows)
+        future_row = {
+            "event_id": "future-m7",
+            "event_time_utc": (t_event + timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%S"),
+            "event_time_tr": (t_event + timedelta(hours=3, seconds=60)).strftime("%Y-%m-%d %H:%M:%S"),
+            "latitude": 38.50,
+            "longitude": 27.10,
+            "depth": 10.0,
+            "magnitude": 7.0,
+            "location": "Izmir",
+        }
+        df_with_future = pd.DataFrame(rows + [future_row])
+        a_base = autopsy_learning.compute_event_autopsy(target, df_base, baselines)
+        a_future = autopsy_learning.compute_event_autopsy(target, df_with_future, baselines)
+        self.assertEqual(a_base["metrics"], a_future["metrics"])
+        self.assertEqual(a_base["dominant_mechanism"], a_future["dominant_mechanism"])
+
+    def test_iso8859_9_csv_and_neutral_stai_wording(self) -> None:
+        header = "Date;Latitude;Longitude;Depth;Magnitude;Location\n"
+        rows = "".join(
+            f"01/01/2026 00:0{i}:00;38.{40+i};27.{10+i};10.0;2.{i};İzmir Körfezi Şehir\n"
+            for i in range(10)
+        )
+        res = api._analyze_history_csv_bytes((header + rows).encode("iso-8859-9"))
+        self.assertIn("anomalies", res)
+        note = seismic_engine._build_node_user_note(
+            "38.50,27.00", "orange", -2.2, 0.92, 0.65, 0.08, 0.90, 1.5, 60, 45.0, True
+        )
+        self.assertIn("STAI notu", note)
+        self.assertNotIn("STAI uyarısı", note)
+        self.assertEqual(telegram_bot.classify_command_cost("/risk Van"), "light")
 
 
 if __name__ == "__main__":

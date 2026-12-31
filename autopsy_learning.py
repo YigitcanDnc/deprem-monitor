@@ -58,12 +58,20 @@ def _prepare_catalog_df(df_catalog: pd.DataFrame) -> pd.DataFrame:
         return out
     df = df_catalog.copy()
     df["ParsedDate"] = seismic_engine._ensure_naive_utc_series(df)
-    for col, default in (("latitude", 0.0), ("longitude", 0.0), ("magnitude", 0.0), ("depth", 0.0)):
+    for col in ("latitude", "longitude", "magnitude"):
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(default)
+            df[col] = pd.to_numeric(df[col], errors="coerce")
         else:
-            df[col] = default
-    df = df.dropna(subset=["ParsedDate"]).sort_values("ParsedDate", ascending=True).reset_index(drop=True)
+            df[col] = np.nan
+    if "depth" in df.columns:
+        df["depth"] = pd.to_numeric(df["depth"], errors="coerce").fillna(0.0)
+    else:
+        df["depth"] = 0.0
+    df = (
+        df.dropna(subset=["ParsedDate", "latitude", "longitude", "magnitude"])
+        .sort_values("ParsedDate", ascending=True)
+        .reset_index(drop=True)
+    )
     return df
 
 
@@ -239,7 +247,7 @@ def _extract_cylinder_signals(
         np.sum((cyl_times_sec >= t_eval_sec - 180.0 * faz3_features.SECONDS_PER_DAY) & (cyl_mags_r >= mc_fixed - 1e-9))
     )
     n_400d_mc = int(np.sum(cyl_mags_r >= mc_fixed - 1e-9))
-    bg_rate = max(n_400d_mc / 400.0, 0.05)
+    bg_rate = faz3_features.compute_etas_bg_rate(n_400d_mc, 400.0)
 
     etas = faz3_features.compute_etas_triggering_intensity(
         cyl_times_sec,

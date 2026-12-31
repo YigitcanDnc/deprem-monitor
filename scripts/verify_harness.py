@@ -25,6 +25,7 @@ RECEIPT_PATH = REPO_ROOT / ".agent" / "receipt.json"
 
 PYTHON_FILES_TO_COMPILE = [
     "api.py",
+    "artifact_validation.py",
     "autopsy_learning.py",
     "catalog_db.py",
     "historical_memory.py",
@@ -40,6 +41,7 @@ PYTHON_FILES_TO_COMPILE = [
     "scripts/run_faz2_backtest.py",
     "scripts/run_faz3_backtest.py",
     "scripts/verify_harness.py",
+    "scripts/write_baseline_manifest.py",
     "tests/test_smoke.py",
     ".agent/hooks/guard_pre_tool.py",
     ".agent/hooks/stop_verify.py",
@@ -47,6 +49,7 @@ PYTHON_FILES_TO_COMPILE = [
 
 ACTIVE_SDK_FILES = [
     "api.py",
+    "artifact_validation.py",
     "autopsy_learning.py",
     "catalog_db.py",
     "historical_memory.py",
@@ -58,6 +61,7 @@ ACTIVE_SDK_FILES = [
 
 SECRET_SCAN_FILES = [
     "api.py",
+    "artifact_validation.py",
     "autopsy_learning.py",
     "catalog_db.py",
     "historical_memory.py",
@@ -74,6 +78,7 @@ SECRET_SCAN_FILES = [
     "scripts/inspect_pre_event.py",
     "scripts/run_faz3_backtest.py",
     "scripts/verify_harness.py",
+    "scripts/write_baseline_manifest.py",
     "tests/test_smoke.py",
     ".agent/hooks/guard_pre_tool.py",
     ".agent/hooks/stop_verify.py",

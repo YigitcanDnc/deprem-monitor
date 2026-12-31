@@ -1,0 +1,8 @@
+# /etc/systemd/journald.conf.d/sismik.conf
+# Sismik Radar journald disk kullanım sınırı (e2-micro).
+# Uygulama: sudo systemctl restart systemd-journald
+# Canlı log takibi: journalctl -u sismik-radar -f
+[Journal]
+SystemMaxUse=100M
+SystemMaxFileSize=20M
+MaxRetentionSec=14day

@@ -62,9 +62,13 @@ Türkiye ve yakın çevresindeki sığ kabuk (`<= 40 km`) sismik hareketliliğin
 
 ```bash
 sudo cp deploy/sismik-radar.service /etc/systemd/system/sismik-radar.service
+sudo cp deploy/journald-sismik.conf.example /etc/systemd/journald.conf.d/sismik.conf
+sudo systemctl restart systemd-journald
 sudo systemctl daemon-reload
 sudo systemctl enable --now sismik-radar
 sudo systemctl status sismik-radar
 ```
+
+> **Operasyon Notu:** Servisi yeniden başlatmadan önce VM üzerindeki `.env` dosyasında `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `GOOGLE_MAPS_API_KEY` ve `GEMINI_API_KEY` anahtarlarının mevcut olduğunu doğrulayın; logları `journalctl -u sismik-radar -f` ile izleyin.
 
 > **Güvenlik Notu:** `.env`, `data/`, büyük `.csv`/`.sql` dosyaları ve `turkey_fault_lines.json` `.gitignore` ile sürüm kontrolü dışında tutulur. Hiçbir API anahtarı veya şifre kaynak kod içinde sabit kodlanmaz.

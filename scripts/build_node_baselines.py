@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import catalog_db  # noqa: E402
 import seismic_engine  # noqa: E402
+from scripts import write_baseline_manifest  # noqa: E402
 
 
 def main() -> None:
@@ -38,6 +39,7 @@ def main() -> None:
               AND in_turkey_polygon = 1
               AND is_shallow = 1
               AND is_quarry_like = 0
+              -- Türkiye Mc eşiğinin (>=1.1) altındaki mikro-gürültüyü ön-eleme amaçlı sabit alt sınır
               AND magnitude >= 1.0
             ORDER BY event_time_utc ASC
             """,
@@ -52,6 +54,7 @@ def main() -> None:
         json.dump(nodes, f, ensure_ascii=False, indent=2, sort_keys=True)
 
     if nodes:
+        write_baseline_manifest.write_manifest(args.out)
         mcs = [n["mc"] for n in nodes.values()]
         bs = [n["b_baseline"] for n in nodes.values()]
         nats = [n["sigma_natural"] for n in nodes.values()]

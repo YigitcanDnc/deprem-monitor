@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-Tüm Türkiye Zemin b-Değeri (Baseline) Üretici
+Legacy Laboratuvar Zemin b-Değeri (0.5° / 0.25° Grid) Üretici
+- Yalnızca `/api/analyze-history` laboratuvar CSV ucu için eski (legacy) 0.5° referans üretir.
+- Canlı ZMAP izleme boru hattı `seismic_engine.py` + `scripts/build_node_baselines.py`
+  (`baseline_nodes_025.json`) kullanır.
 - Varsayılan olarak afad_2012_2026_temiz.csv (yoksa afad_katalog.csv) dosyasını okur.
 - 2021+ stabil ağ verisini (M >= 1.0) kullanarak 0.5° ve 0.25° gridler için Aki-Utsu b-değerini hesaplar.
 """
@@ -24,7 +27,7 @@ def calculate_mc_and_b(magnitudes):
     maxc = max(counts.keys(), key=lambda k: counts[k])
     mc = maxc + 0.2
 
-    valid_mags = [m for m in magnitudes if m >= mc]
+    valid_mags = mags_rounded[mags_rounded >= mc - 1e-9]
     n_valid = len(valid_mags)
 
     if n_valid < 50:

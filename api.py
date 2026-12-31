@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import html
 from io import StringIO
 import asyncio
+import gc
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from google import genai
+from google.genai import types as genai_types
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
@@ -33,6 +35,7 @@ import requests
 from sklearn.cluster import DBSCAN
 import uvicorn
 
+import artifact_validation
 import autopsy_learning
 import catalog_db
 import historical_memory
@@ -54,6 +57,7 @@ PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "http://136.119.216.188:8000").st
 GOOGLE_MAPS_API_KEY = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
+GEMINI_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "25000"))
 
 USGS_WEEK_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_week.geojson"
 
@@ -72,7 +76,7 @@ AI_RATE_LIMIT_PER_MIN = int(os.getenv("AI_RATE_LIMIT_PER_MIN", "10"))
 CSV_RATE_LIMIT_PER_MIN = int(os.getenv("CSV_RATE_LIMIT_PER_MIN", "6"))
 REGION_RATE_LIMIT_PER_MIN = int(os.getenv("REGION_RATE_LIMIT_PER_MIN", "30"))
 _ai_concurrency_sem = asyncio.Semaphore(4)
-_csv_concurrency_sem = asyncio.Semaphore(2)
+_csv_concurrency_sem = asyncio.Semaphore(max(1, int(os.getenv("CSV_MAX_CONCURRENCY", "1"))))
 
 
 class _SlidingWindowRateLimiter:
@@ -93,7 +97,13 @@ class _SlidingWindowRateLimiter:
                 for k in stale_keys:
                     del self._hits[k]
                 if len(self._hits) > 2000:
-                    self._hits.clear()
+                    evict_count = len(self._hits) - 1500
+                    oldest_keys = sorted(
+                        self._hits.items(),
+                        key=lambda kv: kv[1][-1] if kv[1] else 0.0,
+                    )[:evict_count]
+                    for k, _ in oldest_keys:
+                        del self._hits[k]
 
             timestamps = [ts for ts in self._hits.get(key, []) if ts > cutoff]
             if len(timestamps) >= limit:
@@ -138,6 +148,7 @@ def _sanitize_prompt_text(value: object, max_len: int = 120) -> str:
     if value is None:
         return ""
     cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value))
+    cleaned = cleaned.replace("<", "").replace(">", "")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned[:max_len]
 
@@ -191,7 +202,10 @@ def _get_genai_client(api_key: str) -> genai.Client:
     global _genai_client, _genai_client_key
     with _genai_client_lock:
         if _genai_client is None or _genai_client_key != api_key:
-            _genai_client = genai.Client(api_key=api_key)
+            _genai_client = genai.Client(
+                api_key=api_key,
+                http_options=genai_types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
+            )
             _genai_client_key = api_key
         return _genai_client
 
@@ -215,6 +229,13 @@ _anomalies_cache: dict = {
 
 last_update: datetime = get_tr_now()
 baseline_nodes_025: dict[str, dict] = {}
+baseline_status: dict = {
+    "loaded": False,
+    "valid_nodes": 0,
+    "dropped": 0,
+    "manifest": "absent",
+    "reason": None,
+}
 baseline_b_values: dict[str, float] = {}
 historical_major_events: list[dict] = []
 alerted_grids: dict[str, datetime] = {}
@@ -222,6 +243,8 @@ source_status: dict = {
     "afad_source": "afad_apiv2",
     "afad_upserted": 0,
     "usgs_diagnostic_count": 0,
+    "catalog_gap_hours": None,
+    "catalog_gap_warning": None,
     "last_error": None,
     "last_fetch_at": None,
 }
@@ -258,19 +281,63 @@ def _attach_historical_context(node: dict) -> dict:
     return node
 
 
-def load_baseline_memory() -> None:
-    global baseline_nodes_025, baseline_b_values, historical_major_events
-    if os.path.exists("baseline_nodes_025.json"):
+def load_baseline_memory(
+    path: str = "baseline_nodes_025.json",
+    manifest_path: str | None = None,
+) -> None:
+    global baseline_nodes_025, baseline_status, baseline_b_values, historical_major_events
+    eff_manifest = manifest_path or f"{os.path.splitext(path)[0]}.manifest.json"
+    if os.path.exists(path):
         try:
-            with open("baseline_nodes_025.json", "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            for meta in loaded.values():
-                if isinstance(meta, dict) and "b_baseline" in meta:
-                    meta["b_static"] = float(meta.get("b_static", meta["b_baseline"]))
-            baseline_nodes_025 = loaded
-            print(f"Faz 1 ZMAP Düğüm Hafızası Yüklendi! Toplam {len(baseline_nodes_025)} adet 0.25° düğüm aktif.")
+            manifest_ok, manifest_state = artifact_validation.verify_manifest(path, eff_manifest)
+            if not manifest_ok:
+                print(f"0.25° düğüm manifest doğrulaması başarısız: {manifest_state}")
+                baseline_status = {
+                    "loaded": bool(baseline_nodes_025),
+                    "valid_nodes": len(baseline_nodes_025),
+                    "dropped": 0,
+                    "manifest": "mismatch",
+                    "reason": manifest_state,
+                }
+            else:
+                with open(path, "r", encoding="utf-8") as f:
+                    raw_loaded = json.load(f)
+                valid_nodes, val_errors = artifact_validation.validate_node_baselines(raw_loaded)
+                if len(valid_nodes) < artifact_validation.MIN_VALID_NODES:
+                    reason = (
+                        f"yetersiz geçerli düğüm: {len(valid_nodes)} < {artifact_validation.MIN_VALID_NODES}"
+                    )
+                    print(f"0.25° düğüm hafızası reddedildi: {reason}")
+                    baseline_status = {
+                        "loaded": bool(baseline_nodes_025),
+                        "valid_nodes": len(baseline_nodes_025),
+                        "dropped": len(val_errors),
+                        "manifest": manifest_state,
+                        "reason": reason,
+                    }
+                else:
+                    for meta in valid_nodes.values():
+                        meta["b_static"] = float(meta.get("b_static", meta["b_baseline"]))
+                    baseline_nodes_025 = valid_nodes
+                    baseline_status = {
+                        "loaded": True,
+                        "valid_nodes": len(valid_nodes),
+                        "dropped": len(val_errors),
+                        "manifest": manifest_state,
+                        "reason": f"{len(val_errors)} geçersiz düğüm elendi" if val_errors else None,
+                    }
+                    print(
+                        f"Faz 1 ZMAP Düğüm Hafızası Yüklendi! Toplam {len(baseline_nodes_025)} adet 0.25° düğüm aktif."
+                    )
         except Exception as e:
             print(f"0.25° düğüm hafızası yüklenirken hata: {e}")
+            baseline_status = {
+                "loaded": bool(baseline_nodes_025),
+                "valid_nodes": len(baseline_nodes_025),
+                "dropped": 0,
+                "manifest": "mismatch",
+                "reason": type(e).__name__,
+            }
 
     if os.path.exists("baseline_b_values.json"):
         try:
@@ -287,15 +354,54 @@ def load_baseline_memory() -> None:
 def send_telegram_alert(message: str) -> bool:
     if not TELEGRAM_TOKEN or not CHAT_ID:
         return False
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = {"chat_id": CHAT_ID, "text": message, "parse_mode": "HTML"}
+    return telegram_bot.send_telegram_message(TELEGRAM_TOKEN, CHAT_ID, message)
+
+
+def _persist_alert_sent(
+    grid_key: str,
+    alert_level: str,
+    event_count: int,
+    sent_at_utc: datetime,
+) -> None:
+    with catalog_db.open_connection() as conn:
+        catalog_db.record_alert_sent(
+            conn,
+            grid_key,
+            alert_level,
+            event_count,
+            sent_at_utc=sent_at_utc,
+        )
+
+
+def _clear_alert_state(grid_key: str) -> None:
+    with catalog_db.open_connection() as conn:
+        catalog_db.delete_alert_state(conn, grid_key)
+
+
+def _load_telegram_offset() -> int | None:
+    with catalog_db.open_connection() as conn:
+        raw = catalog_db.get_bot_state(conn, "telegram_update_offset")
+    if raw is None:
+        return None
     try:
-        resp = requests.post(url, data=payload, timeout=10)
-        resp.raise_for_status()
-        return True
-    except Exception as e:
-        print(f"Telegram Gönderim Hatası ({type(e).__name__})")
-        return False
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _save_telegram_offset(offset: int) -> None:
+    with catalog_db.open_connection() as conn:
+        catalog_db.set_bot_state(conn, "telegram_update_offset", str(int(offset)))
+
+
+def _persist_autopsy_notified(event_id: str, ai_text: str | None) -> None:
+    with catalog_db.open_connection() as conn:
+        catalog_db.update_autopsy_ai_and_notified(
+            conn,
+            event_id,
+            ai_text=ai_text,
+            telegram_notified=True,
+        )
 
 
 def _select_highlight_recent_events(events: list[dict], limit: int = 5) -> list[dict]:
@@ -604,12 +710,26 @@ def fetch_live_data(force: bool = False) -> None:
         errors: list[str] = []
         afad_upserted = 0
         usgs_diag = source_status.get("usgs_diagnostic_count", 0)
+        catalog_gap_hours: float | None = None
+        catalog_gap_warning: str | None = None
 
         try:
             with catalog_db.open_connection() as conn:
                 stats_before = catalog_db.get_db_stats(conn)
-                if stats_before["events_24h"] == 0:
-                    afad_upserted = catalog_db.backfill_afad_recent(conn, days=10)
+                max_time_utc = catalog_db._parse_utc_datetime(str(stats_before.get("max_time_utc") or ""))
+                now_utc = get_utc_naive_now()
+                gap_hours: float | None = None
+                if max_time_utc is not None:
+                    gap_hours = max(0.0, (now_utc - max_time_utc).total_seconds() / 3600.0)
+                    catalog_gap_hours = round(gap_hours, 1)
+                if gap_hours is not None and gap_hours > 240.0:
+                    catalog_gap_warning = (
+                        "AFAD canlı havuzu kapsamı dışında katalog boşluğu olabilir; "
+                        "scripts/backfill_afad.py ile CSV doldurma önerilir."
+                    )
+                if stats_before["events_24h"] == 0 or (gap_hours is not None and gap_hours > 70.0) or max_time_utc is None:
+                    backfill_days = 10 if gap_hours is None else min(30, max(10, int(gap_hours // 24) + 2))
+                    afad_upserted = catalog_db.backfill_afad_recent(conn, days=backfill_days)
                 else:
                     afad_upserted = catalog_db.sync_afad_live(conn, lookback_hours=72)
         except Exception as e:
@@ -632,6 +752,8 @@ def fetch_live_data(force: bool = False) -> None:
             "afad_source": "afad_apiv2",
             "afad_upserted": afad_upserted,
             "usgs_diagnostic_count": usgs_diag,
+            "catalog_gap_hours": catalog_gap_hours,
+            "catalog_gap_warning": catalog_gap_warning,
             "last_error": " | ".join(errors) if errors else None,
             "last_fetch_at": last_update.isoformat(),
         }
@@ -712,16 +834,17 @@ async def background_radar_scan() -> None:
                             "Faz 2 Molchan doğrulamasına göre yalnızca istatistiksel stres/deşarj izleme gözlemidir.</i>"
                         )
 
-                        if await asyncio.to_thread(send_telegram_alert, msg):
-                            alerted_grids[grid_key] = now_utc
-                            with catalog_db.open_connection() as conn:
-                                catalog_db.record_alert_sent(
-                                    conn,
-                                    grid_key,
-                                    anom["alert_level"],
-                                    anom["earthquake_count"],
-                                    sent_at_utc=now_utc,
-                                )
+                        alerted_grids[grid_key] = now_utc
+                        await asyncio.to_thread(
+                            _persist_alert_sent,
+                            grid_key,
+                            anom["alert_level"],
+                            anom["earthquake_count"],
+                            now_utc,
+                        )
+                        if not await asyncio.to_thread(send_telegram_alert, msg):
+                            alerted_grids.pop(grid_key, None)
+                            await asyncio.to_thread(_clear_alert_state, grid_key)
 
             if os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip():
                 sem = asyncio.Semaphore(4)
@@ -747,13 +870,7 @@ async def background_radar_scan() -> None:
                 autopsy_msg = telegram_bot.format_autopsy_message(ev, ai_commentary=ai_autopsy)
                 if await asyncio.to_thread(send_telegram_alert, autopsy_msg):
                     sent_autopsies += 1
-                    with catalog_db.open_connection() as conn:
-                        catalog_db.update_autopsy_ai_and_notified(
-                            conn,
-                            ev["event_id"],
-                            ai_text=ai_autopsy,
-                            telegram_notified=True,
-                        )
+                    await asyncio.to_thread(_persist_autopsy_notified, ev["event_id"], ai_autopsy)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -798,7 +915,13 @@ async def lifespan(app: FastAPI):
         and os.getenv("TELEGRAM_POLLING_ENABLED", "1") != "0"
     ):
         polling_task = asyncio.create_task(
-            telegram_bot.telegram_polling_loop(tg_token, tg_allowed, _handle_telegram_command_async)
+            telegram_bot.telegram_polling_loop(
+                tg_token,
+                tg_allowed,
+                _handle_telegram_command_async,
+                load_offset_fn=_load_telegram_offset,
+                save_offset_fn=_save_telegram_offset,
+            )
         )
     try:
         yield
@@ -859,7 +982,7 @@ async def add_security_headers(request: Request, call_next):
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             "img-src 'self' data: blob: https://maps.googleapis.com https://maps.gstatic.com https://*.googleapis.com https://*.gstatic.com; "
             "font-src 'self' https://fonts.gstatic.com; "
-            "connect-src 'self' https://maps.googleapis.com https://raw.githubusercontent.com; "
+            "connect-src 'self' https://maps.googleapis.com https://*.googleapis.com https://maps.gstatic.com https://raw.githubusercontent.com; "
             "frame-ancestors 'self'; "
             "base-uri 'self'; "
             "object-src 'none'"
@@ -871,11 +994,19 @@ if os.path.exists("frontend"):
     app.mount("/frontend", StaticFiles(directory="frontend"), name="frontend")
 
 
+_index_template_cache: dict[str, object] = {"mtime": -1.0, "content": ""}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def serve_index():
     try:
-        with open("frontend/index.html", "r", encoding="utf-8") as f:
-            html_content = f.read()
+        index_path = "frontend/index.html"
+        mtime = os.path.getmtime(index_path)
+        if _index_template_cache["mtime"] != mtime or not _index_template_cache["content"]:
+            with open(index_path, "r", encoding="utf-8") as f:
+                _index_template_cache["content"] = f.read()
+            _index_template_cache["mtime"] = mtime
+        html_content = str(_index_template_cache["content"])
         maps_key = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
         safe_maps_key = json.dumps(maps_key)[1:-1].replace("<", "\\u003c").replace(">", "\\u003e")
         return html_content.replace("{{GOOGLE_MAPS_API_KEY}}", safe_maps_key)
@@ -904,6 +1035,7 @@ def health_check():
         "cached_earthquakes": db_stats["total_events"],
         "db_stats": db_stats,
         "active_nodes_025": len(baseline_nodes_025),
+        "baseline_status": dict(baseline_status),
         "baseline_grids": len(baseline_nodes_025) or len(baseline_b_values),
         "historical_major_count": len(_get_historical_major_events()),
         "n_live": seismic_engine.DEFAULT_N_LIVE,
@@ -1196,7 +1328,7 @@ def _run_background_autopsy_cycle() -> dict:
             lookback_days=autopsy_learning.DEFAULT_AUTOPSY_LOOKBACK_DAYS,
             now_utc=get_utc_naive_now(),
         )
-        if (
+        if os.getenv("ADAPTIVE_REFRESH_ENABLED", "1") != "0" and (
             _last_adaptive_refresh_monotonic == 0.0
             or (now_mono - _last_adaptive_refresh_monotonic) >= ADAPTIVE_REFRESH_INTERVAL_SECONDS
         ):
@@ -1208,6 +1340,7 @@ def _run_background_autopsy_cycle() -> dict:
             _last_adaptive_refresh_monotonic = now_mono
             if adapt_res.get("updated_nodes", 0) > 0:
                 _catalog_version += 1
+    gc.collect()
     return res
 
 
@@ -1344,14 +1477,14 @@ def get_autopsies(
     q: str = Query("", max_length=100),
 ):
     _enforce_rate_limit(request, "autopsies", REGION_RATE_LIMIT_PER_MIN)
-    items = _get_autopsies_payload(q, limit=limit, min_mag=min_mag, run_incremental=True)
+    items = _get_autopsies_payload(q, limit=limit, min_mag=min_mag, run_incremental=False)
     return {"count": len(items), "min_mag": float(min_mag), "autopsies": items}
 
 
 @app.get("/api/learning-status")
 def get_learning_status(request: Request):
     _enforce_rate_limit(request, "learning_status", REGION_RATE_LIMIT_PER_MIN)
-    return _get_learning_status_payload(run_incremental=True)
+    return _get_learning_status_payload(run_incremental=False)
 
 
 @app.get("/api/region-status")
@@ -1396,13 +1529,16 @@ class _CSVLimitExceededError(ValueError):
     """CSV satır veya boyut limiti aşıldığında yükseltilir."""
 
 
-def _analyze_history_csv_bytes(contents: bytes) -> dict:
+def _analyze_history_csv_bytes(contents: bytes | bytearray) -> dict:
     try:
         text = contents.decode("utf-8")
     except UnicodeDecodeError:
         text = contents.decode("iso-8859-9", errors="replace")
 
-    df = pd.read_csv(StringIO(text), nrows=MAX_CSV_ROWS + 1)
+    first_line = text.splitlines()[0] if text else ""
+    sep = ";" if first_line.count(";") > first_line.count(",") else ","
+    df = pd.read_csv(StringIO(text), sep=sep, nrows=MAX_CSV_ROWS + 1)
+    del text
     if len(df) > MAX_CSV_ROWS:
         raise _CSVLimitExceededError(f"CSV satır sayısı sınırı aşıldı (maksimum {MAX_CSV_ROWS} satır).")
 
@@ -1424,10 +1560,11 @@ def _analyze_history_csv_bytes(contents: bytes) -> dict:
     df = df.dropna(subset=[lat_col, lon_col, mag_col, "ParsedDate"]).copy()
 
     poly_mask = [catalog_db.point_in_turkey_polygon(float(la), float(lo)) for la, lo in zip(df[lat_col], df[lon_col])]
-    df = df[poly_mask].copy()
+    df = df[poly_mask]
     if depth_col:
-        df[depth_col] = pd.to_numeric(df[depth_col], errors="coerce")
-        df = df[df[depth_col].fillna(0.0) <= catalog_db.MAX_SHALLOW_DEPTH_KM].copy()
+        depths = pd.to_numeric(df[depth_col], errors="coerce")
+        df = df[depths.fillna(0.0) <= catalog_db.MAX_SHALLOW_DEPTH_KM]
+    df = df.copy()
 
     df = decluster_dataframe(df, mag_col, lat_col, lon_col, "ParsedDate")
 
@@ -1545,7 +1682,7 @@ async def analyze_history(request: Request, file: UploadFile = File(...)):
                 )
 
         async with _csv_concurrency_sem:
-            return await asyncio.to_thread(_analyze_history_csv_bytes, bytes(buf))
+            return await asyncio.to_thread(_analyze_history_csv_bytes, buf)
     except HTTPException:
         raise
     except _CSVLimitExceededError as exc:
