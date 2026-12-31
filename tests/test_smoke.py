@@ -2134,5 +2134,22 @@ class TestAuditHardeningPhaseB(unittest.TestCase):
             self.assertEqual(cnt, 2)
 
 
+class TestColabNotebookAlignment(unittest.TestCase):
+    def test_colab_notebook_imports_live_modules_and_compiles(self) -> None:
+        nb_path = REPO_ROOT / "colab" / "Sismik_Radar_Colab_Lab.ipynb"
+        nb = json.loads(nb_path.read_text(encoding="utf-8"))
+        self.assertEqual(nb.get("nbformat"), 4)
+        code_sources: list[str] = []
+        for idx, cell in enumerate(nb.get("cells") or []):
+            if cell.get("cell_type") == "code":
+                src = "".join(cell.get("source") or [])
+                compile(src, f"colab_cell_{idx}.py", "exec")
+                code_sources.append(src)
+        combined = "\n".join(code_sources)
+        self.assertIn("import seismic_engine", combined)
+        self.assertIn("import catalog_db", combined)
+        self.assertNotIn("else 0.90", combined)
+
+
 if __name__ == "__main__":
     unittest.main()
