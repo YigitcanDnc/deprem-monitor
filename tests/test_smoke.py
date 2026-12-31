@@ -1077,6 +1077,7 @@ class TestTelegramRegionBotOffline(unittest.TestCase):
                     {
                         "SISMIK_DB_PATH": db_path,
                         "SISMIK_HARNESS_OFFLINE": "0",
+                        "PRELIMINARY_FEED_ENABLED": "0",
                         "GEMINI_API_KEY": "DUMMY_TEST_KEY_NOT_REAL",
                         "GEMINI_MODEL": "gemini-4-hydrogen",
                     },
@@ -1604,6 +1605,7 @@ class TestAutopsyAndSelfLearningOffline(unittest.TestCase):
                     {
                         "SISMIK_DB_PATH": db_path,
                         "SISMIK_HARNESS_OFFLINE": "0",
+                        "PRELIMINARY_FEED_ENABLED": "0",
                         "GEMINI_API_KEY": "DUMMY_TEST_KEY_NOT_REAL",
                         "GEMINI_MODEL": "gemini-4-hydrogen",
                     },
